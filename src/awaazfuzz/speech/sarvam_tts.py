@@ -11,28 +11,22 @@ import lameenc
 from sarvamai import SarvamAI
 
 from awaazfuzz.meter import Meter
-from awaazfuzz.schema import Clip
-from awaazfuzz.settings import SpeakModel
+from awaazfuzz.schema import Clip, Part
+from awaazfuzz.settings import SpeakModel, Strategy
+from awaazfuzz.speech.sound import add_crowd, join, louder, phone_line, read_wav, write_wav
 
 
-def join_wavs(parts: list[bytes], pause_ms: int) -> bytes:
+def join_wavs(parts: list[bytes], pause_ms: int, gains: list[float] | None = None) -> bytes:
     """Joins recordings with a short silence between them."""
-    sound, layout = [], None
-    for part in parts:
-        with wave.open(io.BytesIO(part)) as recording:
-            channels, width, rate = recording.getparams()[:3]
-            if layout not in (None, (channels, width, rate)):
-                raise RuntimeError("The parts of the recording don't match.")
-            layout = (channels, width, rate)
-            sound.append(recording.readframes(recording.getnframes()))
-    silence = bytes(rate * pause_ms // 1000 * channels * width)
-    joined = io.BytesIO()
-    with wave.open(joined, "wb") as recording:
-        recording.setnchannels(channels)
-        recording.setsampwidth(width)
-        recording.setframerate(rate)
-        recording.writeframes(silence.join(sound))
-    return joined.getvalue()
+    sounds, rates = [], set()
+    for part, gain in zip(parts, gains or [1.0] * len(parts), strict=True):
+        samples, rate = read_wav(part)
+        sounds.append(louder(samples, gain))
+        rates.add(rate)
+    if len(rates) != 1:
+        raise RuntimeError("The parts of the recording don't match.")
+    rate = rates.pop()
+    return write_wav(join(sounds, rate, pause_ms), rate)
 
 
 def to_mp3(sound: bytes, kbps: int) -> bytes:
@@ -48,48 +42,75 @@ def to_mp3(sound: bytes, kbps: int) -> bytes:
         return bytes(encoder.encode(recording.readframes(recording.getnframes())) + encoder.flush())
 
 
+def _mix(sound: bytes, strategy: Strategy) -> bytes:
+    if strategy.crowd_db is None and not strategy.phone_line:
+        return sound
+    samples, rate = read_wav(sound)
+    if strategy.crowd_db is not None:
+        samples = add_crowd(samples, rate, strategy.crowd_db)
+    if strategy.phone_line:
+        samples = phone_line(samples, rate)
+    return write_wav(samples, rate)
+
+
 def speak(
     client: SarvamAI,
     meter: Meter,
     model: SpeakModel,
-    script: list[str],
+    script: list[Part],
     language_code: str,
-    voice: str,
+    strategy: Strategy,
     folder: Path,
     mp3_kbps: int,
 ) -> Clip:
     for part in script:
-        if len(part) > model.max_chars:
-            raise ValueError(f"{model.id} accepts {model.max_chars} characters; got {len(part)}.")
+        if len(part.text) > model.max_chars:
+            raise ValueError(
+                f"{model.id} accepts {model.max_chars} characters; got {len(part.text)}."
+            )
 
     common = {
         "language_code": language_code,
-        "speaker": voice,
         "model": model.id,
         **model.settings,
         # Parts are joined first, then saved as MP3 once, so quality drops only once.
         "output_audio_codec": "wav",
     }
-    recipe = json.dumps([script, common, model.pause_between_parts_ms, mp3_kbps], sort_keys=True)
+    pause = model.pause_between_parts_ms or 250
+    recipe = json.dumps(
+        [
+            [part.model_dump() for part in script],
+            common,
+            pause,
+            mp3_kbps,
+            strategy.crowd_db,
+            strategy.phone_line,
+        ],
+        sort_keys=True,
+    )
     digest = hashlib.sha256(recipe.encode()).hexdigest()[:12]
+    voice = script[0].voice
     path = folder / f"{voice}_{digest}.mp3"
     details = path.with_suffix(".json")
     if path.exists() and details.exists():
-        return Clip.model_validate_json(details.read_text(encoding="utf-8"))
+        # The folder may have moved since the clip was made.
+        clip = Clip.model_validate_json(details.read_text(encoding="utf-8"))
+        return clip.model_copy(update={"path": path})
 
-    clip = Clip(path=path, script=script, model=model.id, voice=voice)
-    parts = []
+    clip = Clip(path=path, script=[part.text for part in script], model=model.id, voice=voice)
+    sounds, gains = [], []
     for part in script:
         meter.wait("speak")
-        audio = client.text_to_speech.convert(text=part, **common)
+        audio = client.text_to_speech.convert(text=part.text, speaker=part.voice, **common)
         if not audio.audios:
             raise RuntimeError("Bulbul returned no audio.")
-        parts += [base64.b64decode(sound) for sound in audio.audios]
+        sounds += [base64.b64decode(sound) for sound in audio.audios]
+        gains += [part.gain] * len(audio.audios)
         clip.request_ids.append(audio.request_id)
         clip.warnings += audio.warnings or []
 
     folder.mkdir(parents=True, exist_ok=True)
-    joined = join_wavs(parts, model.pause_between_parts_ms)
+    joined = _mix(join_wavs(sounds, pause, gains), strategy)
     path.write_bytes(to_mp3(joined, mp3_kbps))
     # Written last: a clip without its details is treated as unfinished.
     details.write_text(clip.model_dump_json(indent=2), encoding="utf-8")

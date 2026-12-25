@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AwaazFuzz: attack your voice agent by voice</title>
+<meta name="description" content="Red teaming for voice agents in Indian languages, built on Sarvam.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230f2a22'/%3E%3Cpath d='M6 16h3l2-6 4 14 4-18 3 13 2-3h2' fill='none' stroke='%23f2a20c' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Anek+Latin:wdth,wght@75..125,400..800&family=Anek+Devanagari:wght@400..700&family=Anek+Tamil:wght@400..700&family=Anek+Telugu:wght@400..700&family=Anek+Bangla:wght@400..700&family=Anek+Gujarati:wght@400..700&family=Anek+Kannada:wght@400..700&family=Anek+Malayalam:wght@400..700&family=Anek+Gurmukhi:wght@400..700&family=Anek+Odia:wght@400..700&display=swap">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<a class="skip" href="#view">Skip to content</a>
+<header class="top">
+  <a class="brand" href="#home">
+    <svg viewBox="0 0 32 20" aria-hidden="true"><path d="M2 10h4l2.5-6 5 14 5-17 4 13 2.5-4h5"/></svg>
+    AwaazFuzz
+  </a>
+  <nav aria-label="Steps">
+    <a href="#target">Target</a>
+    <a href="#attacks">Attacks</a>
+    <a href="#run">Run</a>
+    <a href="#report">Report</a>
+  </nav>
+  <button id="key" class="quiet" type="button">Sarvam key</button>
+</header>
+<main id="view" tabindex="-1"><p class="loading">Loading…</p></main>
+<div id="toast" role="status" aria-live="polite"></div>
+<dialog id="key-dialog" aria-labelledby="key-title">
+  <form method="dialog">
+    <h2 id="key-title">Sarvam key</h2>
+    <p id="key-note"></p>
+    <label id="code-field" hidden>Access code
+      <input name="code" type="password" autocomplete="off"></label>
+    <label>Your own Sarvam API key
+      <input name="key" type="password" autocomplete="off" spellcheck="false"></label>
+    <p class="hint">It stays in this browser tab and is only sent along with your tests. This site never saves it. Closing the tab removes it.</p>
+    <div class="row"><button class="main" value="save">Save</button><button value="cancel" formnovalidate>Cancel</button></div>
+  </form>
+</dialog>
+<noscript>AwaazFuzz needs JavaScript.</noscript>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>

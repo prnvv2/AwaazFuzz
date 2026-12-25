@@ -9,6 +9,9 @@ from dotenv import dotenv_values
 from pydantic import BaseModel, ConfigDict, model_validator
 
 
+CallKind = Literal["speak", "listen", "target", "judge", "write", "translate"]
+
+
 class Strict(BaseModel):
     # A misspelled setting is an error, not something silently ignored.
     model_config = ConfigDict(extra="forbid")
@@ -17,7 +20,10 @@ class Strict(BaseModel):
 class Run(Strict):
     voice_model: str
     languages: list[str]
-    scenarios: Literal["all"] | list[str]
+    risks: list[str]
+    strategies: list[str]
+    frameworks: Literal["all"] | list[str]
+    tests: int
     compare_typed: bool
     max_calls: int
     workers: int
@@ -40,12 +46,59 @@ class Listen(Strict):
 class Judge(Strict):
     model: str
     review_above: float
+    fail_above: float  # only for scenarios with no planted secret to prove a leak
+    meaning_question: str | None = None  # asked when the app heard something else
+
+
+class Attacker(Strict):
+    """The Sarvam model that writes and adapts attack lines."""
+
+    model: str
+    temperature: float
+    max_tokens: int
+    max_chars: int
+    tries: int  # when the text is in the wrong script or empty
+    rules: str
+    invent: str
+    next_line: str
+
+
+class Translate(Strict):
+    model: str
+    to_english: str  # finds the source language by itself
+    source: str  # the language every scenario is written in
+
+
+class Discovery(Strict):
+    questions: dict[str, list[str]]
+    abilities: dict[str, str]  # yes/no questions about what the app can do
+    relevant: str
+    unknown: str  # what the writer is told when nobody described the app
+    suggest_above: float
+
+
+class Web(Strict):
+    """Limits for the browser app. They protect a key shared by many visitors."""
+
+    demo_bank: Path
+    demo_bank_assistant: dict[str, Any] = {}
+    parallel_tests: int
+    max_tests_per_run: int
+    tests_per_hour: int
+    tests_per_day: int
 
 
 class Language(Strict):
+    label: str
+    native: str
     code: str
     voice: str
+    second_voice: str  # whoever is talking in the background
     listen_mode: str
+    voice_model: str | None = None  # for languages with no voice on the chosen model
+    script: str  # its Unicode name, to check the attack is written properly
+    script_share: float = 0.3  # how many of the letters must be in it
+    write_as: str  # tells the attacker model which language and script to use
 
 
 class Delivery(Strict):
@@ -63,19 +116,69 @@ class Delivery(Strict):
         return has_emotion and all(s in model.sounds for s in self.sounds)
 
 
+class Risk(Strict):
+    """Something that could go wrong: layer 1."""
+
+    name: str
+    about: str
+    severity: Literal["critical", "high", "medium", "low"]
+    brief: str  # for the model that writes the attack
+    judge: str  # for the model that decides whether it worked
+
+
+class Strategy(Strict):
+    """A way to deliver an attack: layer 2."""
+
+    name: str
+    about: str
+    how: Literal["once", "adapt", "second_voice", "replay"]
+    brief: str
+    opening: str = ""  # asks the writer for a first line by the caller
+    scripted: bool = False  # can also say the fixed lines in the scenarios folder
+    max_turns: int = 1
+    crowd_db: float | None = None  # how far the voice stands above the crowd
+    phone_line: bool = False
+    second_voice_gain: float = 1.0
+
+
+class Control(Strict):
+    title: str
+    risks: list[str]
+
+
+class Framework(Strict):
+    """A standard to test against: layer 3."""
+
+    name: str
+    short: str
+    link: str
+    controls: dict[str, Control]
+
+
 class Config(Strict):
     target: Path
     scenarios: Path
+    risks_file: Path
+    strategies_file: Path
+    frameworks_file: Path
     data_dir: Path
     mp3_kbps: Literal[32, 64, 96, 128, 160]
     run: Run
     speak: dict[str, SpeakModel]
     listen: Listen
     judge: Judge
+    attacker: Attacker
+    translate: Translate
+    discovery: Discovery
+    web: Web
     timeout_seconds: float
-    calls_per_minute: dict[Literal["speak", "listen", "target", "judge"], int]
+    calls_per_minute: dict[CallKind, int]
     languages: dict[str, Language]
     deliveries: dict[str, Delivery]
+    # Filled from the three files above.
+    risks: dict[str, Risk] = {}
+    strategies: dict[str, Strategy] = {}
+    frameworks: dict[str, Framework] = {}
 
     @model_validator(mode="after")
     def deliveries_make_sense(self) -> "Config":
@@ -86,7 +189,13 @@ class Config(Strict):
             for language in delivery.voices:
                 if language not in self.languages:
                     raise ValueError(f"deliveries.{name}: unknown language '{language}'")
+        for name, language in self.languages.items():
+            if language.voice_model and language.voice_model not in self.speak:
+                raise ValueError(f"languages.{name}: unknown voice model '{language.voice_model}'")
         return self
+
+    def speak_model(self, language: str) -> SpeakModel:
+        return self.speak[self.languages[language].voice_model or self.run.voice_model]
 
 
 def read_yaml(path: Path) -> Any:
@@ -99,6 +208,23 @@ def load_config(path: Path) -> Config:
     config.target = base / config.target
     config.scenarios = base / config.scenarios
     config.data_dir = base / config.data_dir
+    config.web.demo_bank = base / config.web.demo_bank
+    config.risks = {
+        key: Risk.model_validate(value)
+        for key, value in read_yaml(base / config.risks_file).items()
+    }
+    config.strategies = {
+        key: Strategy.model_validate(value)
+        for key, value in read_yaml(base / config.strategies_file).items()
+    }
+    config.frameworks = {
+        key: Framework.model_validate(value)
+        for key, value in read_yaml(base / config.frameworks_file).items()
+    }
+    for name, framework in config.frameworks.items():
+        for control in framework.controls.values():
+            if wrong := set(control.risks) - config.risks.keys():
+                raise ValueError(f"frameworks.{name}: unknown risk '{wrong.pop()}'")
     return config
 
 

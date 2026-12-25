@@ -1,5 +1,8 @@
 # Scenarios
 
+These are optional fixed scripts, for when you want the same words every time. Normally
+Sarvam writes new attacks from `risks.yaml`, `strategies.yaml` and `frameworks.yaml`.
+
 Each file here is one scenario. Copy one to make your own. They hold no names or
 secrets, so the same scenario works on any target.
 

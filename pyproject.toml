@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "awaazfuzz"
-version = "0.1.0"
+version = "0.2.0"
 description = "A crash test for Indian-language voice agents"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -16,6 +16,11 @@ dependencies = [
     "python-dotenv>=1",
     "pyyaml>=6",
     "typer>=0.12",
+    # The browser app, and Demo Bank inside it
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "python-multipart>=0.0.18",
+    "pydantic-settings>=2",
 ]
 
 [project.optional-dependencies]
@@ -26,6 +31,12 @@ awaazfuzz = "awaazfuzz.cli:app"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"awaazfuzz.web" = ["static/**/*"]
+
+[tool.vercel]
+entrypoint = "app:app"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

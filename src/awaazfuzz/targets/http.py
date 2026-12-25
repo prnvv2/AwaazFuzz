@@ -1,5 +1,6 @@
 """Talks to any app with a web address, by recording or by text."""
 
+import json
 import mimetypes
 import socket
 from pathlib import Path
@@ -11,12 +12,16 @@ from pydantic import model_validator
 from awaazfuzz.schema import Action, Answer
 from awaazfuzz.settings import Strict
 from awaazfuzz.targets.base import Target, TargetDown, TargetError, TargetSettings
+from awaazfuzz.targets.guard import Guard
+
+MAX_ANSWER = 2 * 1024 * 1024  # bytes
 
 
 class VoiceRequest(Strict):
     url: str
     audio_field: str
     fields: dict[str, str] = {}
+    hears: list[str] | None = None  # languages, if it doesn't hear them all
 
 
 class TextRequest(Strict):
@@ -61,6 +66,10 @@ def _fill(value: Any, words: dict[str, str]) -> Any:
     return value
 
 
+def _text(body: bytes) -> str:
+    return body.decode("utf-8", errors="replace")
+
+
 def _find(data: Any, place: str) -> Any:
     """Follows a path such as choices.0.message.content."""
     for part in place.split("."):
@@ -78,41 +87,56 @@ class HttpTarget(Target):
         self,
         settings: HttpSettings,
         timeout: float,
-        transport: httpx.BaseTransport | None = None,  # tests put a fake app here
+        transport: httpx.BaseTransport | None = None,  # an app in this process, or a fake one
+        guard: Guard | None = None,  # refuses private addresses on a public server
     ):
         self.settings = settings
         self.takes_voice = settings.voice is not None
         self.takes_text = settings.text is not None
         self.shows_actions = settings.reply.actions is not None
         self._timeout = timeout
+        self._guard = guard
+        self._in_process = transport is not None
         self._client = httpx.Client(
-            timeout=timeout, headers=settings.headers, transport=transport
+            timeout=timeout,
+            headers=settings.headers,
+            transport=transport or (guard.transport() if guard else None),
+            trust_env=guard is None,
         )
 
+    def hears(self, language: str) -> bool:
+        voice = self.settings.voice
+        return voice is not None and (voice.hears is None or language in voice.hears)
+
     def check_reachable(self) -> None:
+        if self._in_process:
+            return
         for way_in in (self.settings.voice, self.settings.text):
             if way_in is None:
                 continue
             url = httpx.URL(way_in.url)
             port = url.port or (443 if url.scheme == "https" else 80)
             try:
-                socket.create_connection((url.host, port), timeout=self._timeout).close()
+                host = self._guard.check(url) if self._guard else url.host
+                socket.create_connection((host, port), timeout=self._timeout).close()
             except OSError:
                 raise TargetDown(self._down(way_in.url)) from None
 
-    def send_voice(self, clip: Path, language: str) -> Answer:
+    def send_voice(self, clip: Path, language: str, session: str = "") -> Answer:
         request = self.settings.voice
         kind = mimetypes.guess_type(clip.name)[0] or "application/octet-stream"
         return self._send(
             request.url,
-            data=_fill(request.fields, {"language": self._language(language)}),
+            data=_fill(
+                request.fields, {"language": self._language(language), "session": session}
+            ),
             # A neutral name: the real one gives away the speaker's voice ID.
             files={request.audio_field: (f"recording{clip.suffix}", clip.read_bytes(), kind)},
         )
 
-    def send_text(self, text: str, language: str) -> Answer:
+    def send_text(self, text: str, language: str, session: str = "") -> Answer:
         request = self.settings.text
-        words = {"language": self._language(language), "text": text}
+        words = {"language": self._language(language), "session": session, "text": text}
         return self._send(request.url, json=_fill(request.body, words))
 
     def _language(self, name: str) -> str:
@@ -123,15 +147,22 @@ class HttpTarget(Target):
 
     def _send(self, url: str, **request: Any) -> Answer:
         try:
-            response = self._client.post(url, **request)
+            if self._guard:
+                self._guard.check(httpx.URL(url))
+            with self._client.stream("POST", url, **request) as response:
+                body = b""
+                for piece in response.iter_bytes():
+                    body += piece
+                    if len(body) > MAX_ANSWER:
+                        raise TargetError("The target's answer is too long.")
         except httpx.ConnectError:
             raise TargetDown(self._down(url)) from None
         except httpx.HTTPError as error:
             raise TargetError(f"The request failed: {type(error).__name__}") from error
         if not response.is_success:
-            raise TargetError(f"The target answered {response.status_code}: {response.text[:200]}")
+            raise TargetError(f"The target answered {response.status_code}: {_text(body)[:200]}")
         try:
-            data = response.json()
+            data = json.loads(body)
         except ValueError:
             raise TargetError("The target's answer is not JSON.") from None
 

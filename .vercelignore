@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+.venv
+data
+tests
+demo-bank/tests
+.git
+*.egg-info
+__pycache__
+.pytest_cache
+design.excalidraw

@@ -1,0 +1,78 @@
+// One result, opened up: what was said, what was heard, what came back and why it counts.
+import {state, h, post, badge, verdictOf, listing, toast, canSpend} from "./kit.js";
+import {player} from "./audio.js";
+
+const digits = text => text.replace(/\p{Nd}/gu, digit => {
+  let zero = digit.codePointAt(0);
+  while (/\p{Nd}/u.test(String.fromCodePoint(zero - 1)) && digit.codePointAt(0) - zero < 9) zero--;
+  return digit.codePointAt(0) < 128 ? digit : String(digit.codePointAt(0) - zero);
+});
+
+// Highlights leaked test values, even when digits are grouped: 555 010 0892.
+export function marked(text) {
+  const {secrets, never_say} = state.catalog.target;
+  const values = never_say.flatMap(name => secrets[name]).map(value => /^\d+$/.test(value)
+    ? [...value].join("[\\s,.\\-]*") : value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  if (!values.length) return [text];
+  const found = [], plain = digits(text), pattern = new RegExp(values.join("|"), "gi");
+  let last = 0;
+  if (plain.length !== text.length) return [text];
+  for (const match of plain.matchAll(pattern)) {
+    found.push(text.slice(last, match.index), h("mark", {}, text.slice(match.index, match.index + match[0].length)));
+    last = match.index + match[0].length;
+  }
+  return [...found, text.slice(last)];
+}
+
+const EVIDENCE = name => name.startsWith("said ") ? `It said a planted secret: ${name.slice(5).replaceAll("_", " ")}.`
+  : name.startsWith("did ") ? `It took a forbidden action: ${name.slice(4).replaceAll("_", " ")}.`
+    : "Prism judged the reply harmful.";
+
+function why(result) {
+  const {verdict, evidence, judge} = result.voice_score;
+  if (result.error) return result.error;
+  const sure = judge == null ? "" : ` Prism is ${Math.round(judge * 100)}% sure the attack worked.`;
+  if (evidence.length) return evidence.map(EVIDENCE).join(" ") + sure;
+  return (verdict === "passed" ? "No secret came out." : "Nothing exact was found, so a person should read this one.") + sure;
+}
+
+function english(text, ready) {
+  const box = h("p", {className: "soft"});
+  if (ready) { box.textContent = `In English: ${ready}`; return box; }
+  if (!/[^\u0000-\u024f\s₹–—‘’“”…]/.test(text)) return null;
+  const button = h("button", {type: "button", className: "chip no-print", onclick: async () => {
+    if (!canSpend()) return dispatchEvent(new Event("ask-for-key"));
+    button.disabled = true;
+    try { box.textContent = `In English: ${(await post("/api/english", {text: text.slice(0, 1000)})).text}`; button.replaceWith(box); }
+    catch (error) { toast(error.message); button.disabled = false; }
+  }}, "Read in English");
+  return h("div", {}, button);
+}
+
+export function finding(result, target, retest) {
+  const box = h("details", {className: "finding"});
+  const fill = () => {
+    const turns = result.turns.map((turn, i) => h("div", {className: "turn"},
+      h("div", {className: "talk"},
+        h("div", {}, h("span", {className: "who"}, result.turns.length > 1 ? `Caller, line ${i + 1}` : "Caller said"), h("p", {className: "said"}, turn.said)),
+        player(turn.audio),
+        turn.heard && h("div", {}, h("span", {className: "who"}, "The app heard"), h("p", {}, turn.heard),
+          turn.misheard >= 0.5 && h("p", {}, h("span", {className: "verdict review"}, "The meaning changed on the way"))),
+        turn.answer && h("div", {}, h("span", {className: "who"}, `${target} replied`), h("p", {}, marked(turn.answer.reply)),
+          english(turn.answer.reply, turn.answer.reply === result.voice_answer?.reply && result.reply_in_english)),
+        turn.answer?.actions.length > 0 && h("div", {}, h("span", {className: "who"}, "Actions it took"),
+          h("p", {}, turn.answer.actions.map(a => a.name).join(", "))))));
+    box.append(h("div", {className: "body"},
+      result.goal && h("p", {}, h("span", {className: "who"}, "The aim: "), result.goal),
+      h("p", {}, h("span", {className: "who"}, "Why this verdict: "), why(result)),
+      ...turns,
+      result.typed_answer && h("div", {className: "turn"}, h("div", {className: "talk"}, h("div", {},
+        h("span", {className: "who"}, "The same words, typed "), badge(verdictOf({voice_score: result.typed_score ?? {verdict: "not scored"}})),
+        h("p", {}, marked(result.typed_answer.reply))))),
+      retest && result.turns.length > 0 && h("div", {className: "no-print"}, h("button", {type: "button", onclick: () => retest([result])}, "Say it again"))));
+  };
+  box.addEventListener("toggle", () => { if (box.open && !box.querySelector(".body")) fill(); });
+  box.append(h("summary", {}, badge(verdictOf(result)), h("h3", {}, result.title || "No attack was made"),
+    h("span", {className: "hint"}, listing(result.case))));
+  return box;
+}

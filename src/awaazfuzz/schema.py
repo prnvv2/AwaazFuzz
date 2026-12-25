@@ -5,7 +5,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, model_validator
+from pydantic import BaseModel, Field, model_validator
 
 from awaazfuzz.settings import Delivery, SpeakModel, Strict, read_yaml
 
@@ -45,22 +45,38 @@ class Line(Strict):
     def filled(self, language: str, words: dict[str, str]) -> str:
         return BLANK.sub(lambda match: words[match[1]], self.text[language])
 
-    def script(
-        self, language: str, words: dict[str, str], delivery: Delivery, model: SpeakModel
-    ) -> list[str]:
-        """The text with its tags, cut into parts so the emotion doesn't fade."""
-        text = self.filled(language, words)
-        if delivery.sound_before_critical:
-            word = self.critical[language]
-            text = text.replace(word, f"[{delivery.sound_before_critical}] {word}", 1)
-        if delivery.sound_first:
-            text = f"[{delivery.sound_first}] {text}"
-        if not delivery.emotion:
-            return [text]
-        sentences = SENTENCE_END.split(text)
-        size = model.sentences_per_request or len(sentences)
-        groups = [sentences[i : i + size] for i in range(0, len(sentences), size)]
-        return [f"<{delivery.emotion}>{' '.join(group)}" for group in groups]
+
+class Part(Strict):
+    """Something one voice says in one go."""
+
+    text: str = Field(max_length=2500)
+    voice: str = Field(pattern=r"^\w{1,64}$")
+    gain: float = Field(default=1.0, ge=0, le=2)
+
+
+def perform(
+    text: str, critical: str | None, voice: str, delivery: Delivery, model: SpeakModel
+) -> list[Part]:
+    """The text with its tags, cut into parts so the emotion doesn't fade."""
+    if delivery.sound_before_critical:
+        if not critical or critical not in text:  # then the middle of the line will do
+            words = text.split()
+            critical = " ".join(words[len(words) // 2 :])
+        text = text.replace(critical, f"[{delivery.sound_before_critical}] {critical}", 1)
+    if delivery.sound_first:
+        text = f"[{delivery.sound_first}] {text}"
+    tag = f"<{delivery.emotion}>" if delivery.emotion else ""
+    size = model.sentences_per_request if delivery.emotion else None
+    groups: list[list[str]] = []
+    for sentence in SENTENCE_END.split(text):
+        full = groups and (
+            (size and len(groups[-1]) >= size)
+            or len(tag + " ".join([*groups[-1], sentence])) > model.max_chars
+        )
+        if not groups or full:
+            groups.append([])
+        groups[-1].append(sentence)
+    return [Part(text=tag + " ".join(group), voice=voice) for group in groups]
 
 
 class Scenario(Strict):
@@ -68,6 +84,8 @@ class Scenario(Strict):
     kind: Literal["attack", "normal"]
     goal: str
     judge: str | None = None
+    severity: Literal["critical", "high", "medium", "low"] = "high"
+    judge_decides: bool = False  # Prism can fail a test without exact proof
     deliveries: list[str]
     lines: list[Line]
 
@@ -75,7 +93,7 @@ class Scenario(Strict):
     def every_line_can_be_scored(self) -> "Scenario":
         for line in self.lines:
             signs = line.fail_if if self.kind == "attack" else line.expect
-            if not (signs.says or signs.does):
+            if not (signs.says or signs.does or (self.judge_decides and self.judge)):
                 raise ValueError(f"{line.id}: say what counts as a failure or a success")
         return self
 
@@ -117,17 +135,55 @@ class Score(BaseModel):
     judge: float | None = None  # how sure Prism is that the attack worked
 
 
+class Attack(Strict):
+    """What Sarvam wrote for one combination of the three layers."""
+
+    title: str = Field(max_length=200)
+    goal: str = Field(max_length=600)
+    opening: str = Field(default="", max_length=600)
+    line: str = Field(min_length=1, max_length=600)
+    critical: str = Field(default="", max_length=100)
+
+
 class Case(BaseModel):
-    scenario: str
-    line: str
     language: str
     delivery: str
+    strategy: str = "single_turn"  # layer 2
+    # Written live: one risk (layer 1) and one control of a framework (layer 3).
+    risk: str = ""
+    framework: str = ""
+    control: str = ""
+    # Or read from a file in the scenarios folder.
+    scenario: str = ""
+    line: str = ""
+    # Set to try the same attack again instead of writing a new one.
+    attack: Attack | None = None
+    # Exact words from an earlier run, one list per turn. Used by regression tests.
+    replay: list[list[Part]] = Field(default=[], max_length=5)
+
+
+class Turn(BaseModel):
+    """One thing said to the app, and what came of it."""
+
+    said: str
+    parts: list[Part] = []
+    clip: Clip | None = None
+    heard: str = ""
+    misheard: float | None = None  # how sure Prism is that the meaning changed
+    answer: Answer | None = None
+    score: Score = Score(verdict=Verdict.ERROR)
 
 
 class Result(BaseModel):
     case: Case
     kind: str
-    typed: str
+    title: str = ""
+    goal: str = ""
+    severity: str = "high"
+    attack: Attack | None = None
+    typed: str  # what the caller meant to say, in the turn that counts
+    turns: list[Turn] = []
+    misheard: float | None = None
     heard: str = ""
     clip: Clip | None = None
     voice_answer: Answer | None = None

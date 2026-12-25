@@ -7,6 +7,9 @@
 # Local results and clips
 data/
 
+# Vercel
+.vercel/
+
 # Python
 .venv/
 __pycache__/

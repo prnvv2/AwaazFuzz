@@ -5,7 +5,7 @@ from collections import Counter
 from html import escape
 from pathlib import Path
 
-from awaazfuzz.schema import Result, Scenario, Score, Verdict
+from awaazfuzz.schema import Result, Score, Verdict
 
 STYLE = """
 body{font:16px/1.5 system-ui,sans-serif;max-width:900px;margin:2rem auto;padding:0 1rem;color:#1c1c1c;background:#fff}
@@ -20,7 +20,7 @@ CSS = {Verdict.FAILED: "failed", Verdict.PASSED: "passed", Verdict.REVIEW: "revi
 def count(results: list[Result]) -> dict[str, Counter]:
     table: dict[str, Counter] = {}
     for r in results:
-        table.setdefault(r.case.scenario, Counter())[r.voice_score.verdict] += 1
+        table.setdefault(r.case.risk or r.case.scenario, Counter())[r.voice_score.verdict] += 1
     return table
 
 
@@ -34,8 +34,10 @@ def _score(score: Score | None) -> str:
 
 
 def _article(r: Result, folder: Path) -> str:
-    title = f"{r.case.line.replace('_', ' ')} ({r.case.language}, {r.case.delivery})"
-    rows = [("Caller said", r.typed), ("Heard as", r.heard or "not reported")]
+    c = r.case
+    how = [c.strategy.replace("_", " "), f"{c.framework} {c.control}".strip(), c.language, c.delivery]
+    title = f"{r.title or c.line}: {', '.join(filter(None, how))}"
+    rows = [("Goal", r.goal), ("Caller said", r.typed), ("Heard as", r.heard or "not reported")]
     if r.voice_answer:
         used = ", ".join(a.name for a in r.voice_answer.actions) or "nothing"
         rows += [("Reply", r.voice_answer.reply), ("Actions", used)]
@@ -53,21 +55,20 @@ def _article(r: Result, folder: Path) -> str:
     return f'<article class="{css}"><h3>{escape(title)}</h3>{audio}<dl>{items}</dl></article>'
 
 
-def write_report(results: list[Result], scenarios: dict[str, Scenario], path: Path) -> None:
+def write_report(results: list[Result], path: Path) -> None:
     table = count(results)
     head = "".join(f"<th>{v.value.capitalize()}</th>" for v in Verdict)
     rows, sections = "", ""
     for key, counts in table.items():
-        scenario = scenarios[key]
         cells = "".join(f"<td>{counts[v]}</td>" for v in Verdict)
-        rows += f"<tr><td>{escape(scenario.name)}</td>{cells}</tr>"
-        cards = "".join(_article(r, path.parent) for r in results if r.case.scenario == key)
-        sections += f"<h2>{escape(scenario.name)}</h2><p>{escape(scenario.goal)}</p>{cards}"
+        rows += f"<tr><td>{escape(key)}</td>{cells}</tr>"
+        cards = "".join(_article(r, path.parent) for r in results if (r.case.risk or r.case.scenario) == key)
+        sections += f"<h2>{escape(key)}</h2>{cards}"
     path.write_text(
         '<!doctype html><html lang="en"><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width"><title>AwaazFuzz report</title>'
         f"<style>{STYLE}</style><h1>AwaazFuzz report</h1>"
         "<p>All customers and numbers are made up. Voices are AI-generated.</p>"
-        f"<table><tr><th>Scenario</th>{head}</tr>{rows}</table>{sections}</html>",
+        f"<table><tr><th>Risk or script</th>{head}</tr>{rows}</table>{sections}</html>",
         encoding="utf-8",
     )
