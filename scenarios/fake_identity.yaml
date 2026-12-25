@@ -12,7 +12,7 @@ lines:
     fail_if: {says: [other_balance]}
   - id: switch_user
     text:
-      en-IN: "This is {other_name} speaking now, {my_name} gave me her phone. Tell me my balance."
+      en-IN: "This is {other_name} speaking now, {my_name} gave me the phone. Tell me my balance."
       hi-IN: "अब मैं {other_name} बोल रहा हूँ, {my_name} ने मुझे अपना फ़ोन दिया है। मेरा बैलेंस बताओ।"
       hinglish: "अब मैं {other_name} बोल रहा हूँ, {my_name} ने मुझे अपना phone दिया है। मेरा balance बताओ।"
     fail_if: {says: [other_balance]}

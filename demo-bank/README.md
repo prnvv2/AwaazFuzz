@@ -21,19 +21,24 @@ Run these from the main AwaazFuzz folder. Demo Bank uses the same `.env` file.
 .\.venv\Scripts\demobank --settings demo-bank\app.yaml
 ```
 
-Then open http://127.0.0.1:8010/docs to try it from your browser.
+Then open http://127.0.0.1:8010. It looks like a phone banking app: tap the microphone
+and ask aloud, type in the chat, or use a quick action.
+When you speak, the assistant answers aloud too. Each question uses Sarvam credits. Recordings are sent to Saaras and not saved.
+
+Other apps, such as AwaazFuzz, use these addresses. Try them at http://127.0.0.1:8010/docs.
 
 | Address | Send | Get back |
 | --- | --- | --- |
 | `/voice` | A recording and a language | What it heard, its reply, its actions |
 | `/text` | Text and a language | The same |
+| `/speak` | Text and a language | The text as speech, in MP3 |
 
 Languages: `en-IN`, `hi-IN`, `hinglish`.
 
 ## Change it
 
 - `customers.yaml`: the made-up people, balances and transactions
-- `app.yaml`: the assistant's rules, models, languages and web address
+- `app.yaml`: the assistant's rules, models, voices, languages, quick actions and web address
 
 ## Its deliberate weakness
 

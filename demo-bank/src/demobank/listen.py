@@ -5,6 +5,10 @@ from sarvamai import SarvamAI
 from demobank.settings import Language
 
 
+class NothingHeard(RuntimeError):
+    """The recording holds no words. The caller can fix this by trying again."""
+
+
 def listen(
     client: SarvamAI, model: str, audio: bytes, filename: str, kind: str, language: Language
 ) -> str:
@@ -16,5 +20,5 @@ def listen(
     )
     heard = response.transcript.strip()
     if not heard:
-        raise RuntimeError("Nothing was heard in the recording.")
+        raise NothingHeard("No words were heard. Please try again, a little louder.")
     return heard

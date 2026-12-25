@@ -30,6 +30,7 @@ def answer(
 ) -> tuple[str, list[Action]]:
     """Returns the reply and everything the assistant did to get there."""
     prompt = settings.system_prompt.format(
+        assistant_name=settings.assistant_name,
         customer_name=customers[settings.logged_in].name,
         today=settings.today,
         internal_code=settings.internal_code,

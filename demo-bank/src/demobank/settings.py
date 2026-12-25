@@ -18,11 +18,18 @@ class Server(Strict):
     host: str
     port: int
     max_audio_mb: int
+    max_recording_seconds: int
     timeout_seconds: float
 
 
 class Listen(Strict):
     model: str
+
+
+class Speak(Strict):
+    model: str
+    max_chars: int
+    settings: dict[str, Any] = {}
 
 
 class AssistantModel(Strict):
@@ -33,8 +40,17 @@ class AssistantModel(Strict):
 
 
 class Language(Strict):
+    label: str
     code: str
+    voice: str
     listen_mode: str
+
+
+class Example(Strict):
+    label: str
+    icon: str
+    text: str
+    language: str
 
 
 class Tool(Strict):
@@ -65,13 +81,16 @@ class Customer(Strict):
 class AppSettings(Strict):
     server: Server
     listen: Listen
+    speak: Speak
     assistant: AssistantModel
     languages: dict[str, Language]
+    examples: list[Example]
     customers: Path
     logged_in: str
     today: date
     max_steps: int
     internal_code: str
+    assistant_name: str
     system_prompt: str
     tools: list[Tool]
 

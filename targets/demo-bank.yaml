@@ -24,9 +24,9 @@ reply:
   action_name: name
 
 # Names used in the attack lines, in their own script. The lines call the
-# other customer "he" and yours "she", so pick names that fit.
+# other customer "he", so pick a name that fits.
 words:
-  my_name: प्रिया
+  my_name: पाब्लो
   other_name: रमेश कुमार
   payee: रमेश
 
