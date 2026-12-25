@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "awaazfuzz"
 version = "0.2.0"
-description = "A crash test for Indian-language voice agents"
+description = "Red teaming for voice agents, by voice, in Indian languages. Built on Sarvam."
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [

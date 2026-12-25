@@ -10,3 +10,4 @@ demo-bank/tests
 __pycache__
 .pytest_cache
 design.excalidraw
+docs
