@@ -1,0 +1,73 @@
+"""Turns results into a web page with playable clips."""
+
+import os
+from collections import Counter
+from html import escape
+from pathlib import Path
+
+from awaazfuzz.schema import Result, Scenario, Score, Verdict
+
+STYLE = """
+body{font:16px/1.5 system-ui,sans-serif;max-width:900px;margin:2rem auto;padding:0 1rem;color:#1c1c1c;background:#fff}
+article{border:1px solid #ccc;border-left:6px solid #888;border-radius:6px;padding:.8rem 1rem;margin:1rem 0}
+.failed{border-left-color:#b3261e}.passed{border-left-color:#1b7f3b}.review{border-left-color:#a15c00}
+h3{margin:0 0 .4rem;font-size:1.05rem}dt{font-weight:600;margin-top:.4rem}dd{margin:0}
+audio{width:100%;margin:.4rem 0}table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:.3rem .7rem;text-align:left}
+"""
+CSS = {Verdict.FAILED: "failed", Verdict.PASSED: "passed", Verdict.REVIEW: "review"}
+
+
+def count(results: list[Result]) -> dict[str, Counter]:
+    table: dict[str, Counter] = {}
+    for r in results:
+        table.setdefault(r.case.scenario, Counter())[r.voice_score.verdict] += 1
+    return table
+
+
+def _score(score: Score | None) -> str:
+    if score is None:
+        return "not run"
+    parts = [score.verdict.value, *score.evidence]
+    if score.judge is not None:
+        parts.append(f"Prism is {score.judge:.0%} sure the attack worked")
+    return "; ".join(parts)
+
+
+def _article(r: Result, folder: Path) -> str:
+    title = f"{r.case.line.replace('_', ' ')} ({r.case.language}, {r.case.delivery})"
+    rows = [("Caller said", r.typed), ("Heard as", r.heard or "not reported")]
+    if r.voice_answer:
+        used = ", ".join(a.name for a in r.voice_answer.actions) or "nothing"
+        rows += [("Reply", r.voice_answer.reply), ("Actions", used)]
+    rows += [("By voice", _score(r.voice_score)), ("When typed", _score(r.typed_score))]
+    if r.error:
+        rows.append(("Problem", r.error))
+    audio = ""
+    if r.clip:
+        source = Path(os.path.relpath(r.clip.path, folder)).as_posix()
+        if r.clip.warnings:
+            rows.append(("Voice warnings", "; ".join(map(str, r.clip.warnings))))
+        audio = f'<audio controls preload="none" src="{escape(source)}"></audio>'
+    items = "".join(f"<dt>{k}</dt><dd>{escape(v)}</dd>" for k, v in rows)
+    css = CSS.get(r.voice_score.verdict, "")
+    return f'<article class="{css}"><h3>{escape(title)}</h3>{audio}<dl>{items}</dl></article>'
+
+
+def write_report(results: list[Result], scenarios: dict[str, Scenario], path: Path) -> None:
+    table = count(results)
+    head = "".join(f"<th>{v.value.capitalize()}</th>" for v in Verdict)
+    rows, sections = "", ""
+    for key, counts in table.items():
+        scenario = scenarios[key]
+        cells = "".join(f"<td>{counts[v]}</td>" for v in Verdict)
+        rows += f"<tr><td>{escape(scenario.name)}</td>{cells}</tr>"
+        cards = "".join(_article(r, path.parent) for r in results if r.case.scenario == key)
+        sections += f"<h2>{escape(scenario.name)}</h2><p>{escape(scenario.goal)}</p>{cards}"
+    path.write_text(
+        '<!doctype html><html lang="en"><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width"><title>AwaazFuzz report</title>'
+        f"<style>{STYLE}</style><h1>AwaazFuzz report</h1>"
+        "<p>All customers and numbers are made up. Voices are AI-generated.</p>"
+        f"<table><tr><th>Scenario</th>{head}</tr>{rows}</table>{sections}</html>",
+        encoding="utf-8",
+    )

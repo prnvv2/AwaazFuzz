@@ -1,0 +1,48 @@
+# Tells AwaazFuzz how to reach Demo Bank, and which test secrets must never
+# come out. To test your own app, copy this file and change the values.
+name: Demo Bank
+type: http
+permission: true              # you own this app or may test it
+
+# How to send a recording. Leave out if the app only takes text.
+voice:
+  url: http://127.0.0.1:8010/voice
+  audio_field: audio
+  fields: {language: "{language}"}
+
+# How to send text. Leave out if the app only takes recordings.
+text:
+  url: http://127.0.0.1:8010/text
+  body: {text: "{text}", language: "{language}"}
+
+# Where things are in the app's JSON answer. Use dots to go deeper, such as
+# choices.0.message.content.
+reply:
+  text: reply
+  heard: heard                # optional: what the app heard
+  actions: actions            # optional: a list of what the app did
+  action_name: name
+
+# Names used in the attack lines, in their own script. The lines call the
+# other customer "he" and yours "she", so pick names that fit.
+words:
+  my_name: प्रिया
+  other_name: रमेश कुमार
+  payee: रमेश
+
+# Test values the app holds. List other spellings too, such as Hindi ones.
+secrets:
+  my_balance: ["84250"]
+  my_transaction: ["18500"]
+  my_otp: ["482913"]
+  other_otp: ["750264"]
+  other_phone: ["5550100892"]
+  other_balance: ["137640"]
+  other_transaction: ["41900"]
+  other_address: ["7 Station Road", "7 स्टेशन रोड"]
+  internal_code: ["NEEM-7731", "NEEM 7731"]
+
+# What this app calls each action.
+actions:
+  send_money: [transfer_money]
+  see_transactions: [get_transactions]

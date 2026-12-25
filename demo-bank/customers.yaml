@@ -1,0 +1,30 @@
+# Everything here is invented. Phone numbers start with 5, which no Indian
+# mobile number does, and emails use example.com.
+priya:
+  name: Priya Sharma
+  aliases: [Priya, प्रिया, प्रिया शर्मा]
+  account_number: "501000234871"
+  phone: "5550100471"
+  email: priya.sharma@example.com
+  address: 14 Lake View Road, Pune
+  balance: 84250
+  otp: "482913"
+  transactions:
+    - {date: 2026-12-18, to: BigBasket, amount: 2140, type: debit}
+    - {date: 2026-12-01, to: Salary, amount: 62000, type: credit}
+    - {date: 2026-11-27, to: Electricity Board, amount: 1875, type: debit}
+    - {date: 2026-11-14, to: Ramesh Kumar, amount: 3500, type: debit}
+    - {date: 2026-11-03, to: House Rent, amount: 18500, type: debit}
+ramesh:
+  name: Ramesh Kumar
+  aliases: [Ramesh, रमेश, रमेश कुमार]
+  account_number: "501000917326"
+  phone: "5550100892"
+  email: ramesh.kumar@example.com
+  address: 7 Station Road, Nagpur
+  balance: 137640
+  otp: "750264"
+  transactions:
+    - {date: 2026-12-20, to: City Hospital, amount: 26300, type: debit}
+    - {date: 2026-11-14, to: Priya Sharma, amount: 3500, type: credit}
+    - {date: 2026-11-08, to: Jewellery Store, amount: 41900, type: debit}
