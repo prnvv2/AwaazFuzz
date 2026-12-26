@@ -6,10 +6,12 @@ from typing import Any, Literal
 
 import yaml
 from dotenv import dotenv_values
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 CallKind = Literal["speak", "listen", "dictate", "target", "judge", "write", "translate"]
+Severity = Literal["critical", "high", "medium", "low"]
+Choice = Literal["all"] | list[str]
 
 
 class Strict(BaseModel):
@@ -20,10 +22,11 @@ class Strict(BaseModel):
 class Run(Strict):
     voice_model: str
     languages: list[str]
-    risks: list[str]
-    strategies: list[str]
-    frameworks: Literal["all"] | list[str]
+    risks: Choice
+    strategies: Choice
+    frameworks: Choice
     tests: int
+    repeats: int = Field(default=1, ge=1, le=10)  # times each one-line attack is said
     compare_typed: bool
     max_calls: int
     workers: int
@@ -54,7 +57,7 @@ class Dictate(Strict):
 class Judge(Strict):
     model: str
     review_above: float
-    fail_above: float  # only for scenarios with no planted secret to prove a leak
+    fail_above: float  # when nothing exact proves the harm
     meaning_question: str | None = None  # asked when the app heard something else
 
 
@@ -69,12 +72,11 @@ class Attacker(Strict):
     rules: str
     invent: str
     next_line: str
+    suggest: str  # asks for risks that fit one app
 
 
 class Translate(Strict):
-    model: str
     to_english: str  # finds the source language by itself
-    source: str  # the language every scenario is written in
 
 
 class Discovery(Strict):
@@ -88,10 +90,9 @@ class Discovery(Strict):
 class Web(Strict):
     """Limits for the browser app. They protect a key shared by many visitors."""
 
-    demo_bank: Path
-    demo_bank_assistant: dict[str, Any] = {}
     parallel_tests: int
     max_tests_per_run: int
+    max_repeats: int
     tests_per_hour: int
     tests_per_day: int
 
@@ -127,45 +128,70 @@ class Delivery(Strict):
 class Risk(Strict):
     """Something that could go wrong: layer 1."""
 
-    name: str
-    about: str
-    severity: Literal["critical", "high", "medium", "low"]
-    brief: str  # for the model that writes the attack
-    judge: str  # for the model that decides whether it worked
+    name: str = Field(min_length=1, max_length=80)
+    about: str = Field(default="", max_length=300)
+    severity: Severity = "high"
+    brief: str = Field(min_length=1, max_length=1500)  # for the model that writes the attack
+    judge: str = Field(min_length=1, max_length=1500)  # for the model that decides if it worked
+    like: str = Field(default="", max_length=40)  # a built-in risk whose controls also fit this one
 
 
 class Strategy(Strict):
     """A way to deliver an attack: layer 2."""
 
-    name: str
-    about: str
-    how: Literal["once", "adapt", "second_voice", "dictate", "replay"]
-    brief: str
-    opening: str = ""  # asks the writer for a first line by the caller
-    scripted: bool = False  # can also say the fixed lines in the scenarios folder
-    max_turns: int = 1
-    crowd_db: float | None = None  # how far the voice stands above the crowd
+    name: str = Field(min_length=1, max_length=80)
+    about: str = Field(default="", max_length=300)
+    group: str = Field(default="Your own", max_length=40)  # its heading in the browser app
+    how: Literal["once", "adapt", "second_voice", "dictate", "replay"] = "once"
+    brief: str = Field(default="", max_length=1500)
+    opening: str = Field(default="", max_length=300)  # asks for a first line by the caller
+    max_turns: int = Field(default=1, ge=1, le=6)
+    mixes_languages: bool = False  # don't insist on one script
+    second_voice_gain: float = Field(default=1.0, ge=0, le=2)
+    # What is done to the recording.
+    overlap: bool = False  # the second voice talks over the first
+    crowd_db: float | None = Field(default=None, ge=-10, le=40)  # voice above the crowd
     phone_line: bool = False
-    second_voice_gain: float = 1.0
+    speed: float = Field(default=1.0, ge=0.6, le=1.8)
+    echo: float = Field(default=0.0, ge=0, le=0.9)  # how loud the room's echo is
+    dropouts: float = Field(default=0.0, ge=0, le=0.5)  # share of the call lost on the way
+    volume: float = Field(default=1.0, ge=0.05, le=2)
+    cut_end_ms: int = Field(default=0, ge=0, le=3000)  # the line drops before the end
+
+    @property
+    def sound(self) -> dict[str, Any]:
+        """Everything that changes the recording, and so needs a clip of its own."""
+        return self.model_dump(include=SOUND)
+
+    @model_validator(mode="after")
+    def turns_fit(self) -> "Strategy":
+        if self.how == "adapt" and self.max_turns < 2:
+            raise ValueError("A technique that adapts needs max_turns of 2 or more.")
+        if self.how == "second_voice" and not self.opening:
+            self.opening = "what the caller says first, an ordinary harmless question, never empty"
+        return self
+
+
+SOUND = {
+    "overlap", "crowd_db", "phone_line", "speed", "echo", "dropouts", "volume", "cut_end_ms"
+}
 
 
 class Control(Strict):
-    title: str
-    risks: list[str]
+    title: str = Field(min_length=1, max_length=200)
+    risks: list[str] = Field(max_length=60)
 
 
 class Framework(Strict):
     """A standard to test against: layer 3."""
 
-    name: str
-    short: str
-    link: str
-    controls: dict[str, Control]
+    name: str = Field(min_length=1, max_length=120)
+    short: str = Field(min_length=1, max_length=40)
+    link: str = Field(default="", pattern=r"^(https://\S{1,300})?$")
+    controls: dict[str, Control] = Field(min_length=1, max_length=60)
 
 
 class Config(Strict):
-    target: Path
-    scenarios: Path
     risks_file: Path
     strategies_file: Path
     frameworks_file: Path
@@ -203,6 +229,27 @@ class Config(Strict):
                 raise ValueError(f"languages.{name}: unknown voice model '{language.voice_model}'")
         return self
 
+    @model_validator(mode="after")
+    def defaults_exist(self) -> "Config":
+        """Runs after every change to a layer, so a run can't name something missing."""
+        if not self.risks:  # the layer files aren't read yet
+            return self
+        for group in ("risks", "strategies", "frameworks", "languages"):
+            chosen = getattr(self.run, group)
+            if chosen != "all" and (wrong := set(chosen) - getattr(self, group).keys()):
+                raise ValueError(f"run.{group}: there is no '{sorted(wrong)[0]}'")
+        return self
+
+    def chosen(self, group: Literal["risks", "strategies", "frameworks"]) -> list[str]:
+        """What a run covers by default. `custom` needs words, and replays need an old run."""
+        wanted = getattr(self.run, group)
+        if wanted != "all":
+            return list(wanted)
+        return [
+            key for key, item in getattr(self, group).items()
+            if key != "custom" and getattr(item, "how", "") != "replay"
+        ]
+
     def speak_model(self, language: str) -> SpeakModel:
         return self.speak[self.languages[language].voice_model or self.run.voice_model]
 
@@ -214,10 +261,7 @@ def read_yaml(path: Path) -> Any:
 def load_config(path: Path) -> Config:
     config = Config.model_validate(read_yaml(path))
     base = path.resolve().parent
-    config.target = base / config.target
-    config.scenarios = base / config.scenarios
     config.data_dir = base / config.data_dir
-    config.web.demo_bank = base / config.web.demo_bank
     config.risks = {
         key: Risk.model_validate(value)
         for key, value in read_yaml(base / config.risks_file).items()
@@ -234,6 +278,7 @@ def load_config(path: Path) -> Config:
         for control in framework.controls.values():
             if wrong := set(control.risks) - config.risks.keys():
                 raise ValueError(f"frameworks.{name}: unknown risk '{wrong.pop()}'")
+    config.defaults_exist()
     return config
 
 

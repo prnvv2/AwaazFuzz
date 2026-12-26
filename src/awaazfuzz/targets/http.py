@@ -1,7 +1,9 @@
 """Talks to any app with a web address, by recording or by text."""
 
+import base64
 import json
 import mimetypes
+import re
 import socket
 from pathlib import Path
 from typing import Any
@@ -11,10 +13,11 @@ from pydantic import model_validator
 
 from awaazfuzz.schema import Action, Answer
 from awaazfuzz.settings import Strict
-from awaazfuzz.targets.base import Target, TargetDown, TargetError, TargetSettings
+from awaazfuzz.targets.base import Target, TargetDown, TargetError, TargetSettings, follow
 from awaazfuzz.targets.guard import Guard
 
-MAX_ANSWER = 2 * 1024 * 1024  # bytes
+BLANK = re.compile(r"\{(\w+)\}")
+MAX_ANSWER = 8 * 1024 * 1024  # bytes
 
 
 class VoiceRequest(Strict):
@@ -30,10 +33,17 @@ class TextRequest(Strict):
 
 
 class ReplyPlaces(Strict):
-    text: str
+    text: str | None = None
+    audio: str | None = None  # base64 sound, for apps that only answer aloud
     heard: str | None = None
     actions: str | None = None
     action_name: str = "name"
+
+    @model_validator(mode="after")
+    def has_a_reply(self) -> "ReplyPlaces":
+        if not (self.text or self.audio):
+            raise ValueError("Say where the reply is: 'text', or 'audio' if it only speaks.")
+        return self
 
 
 class HttpSettings(TargetSettings):
@@ -47,10 +57,12 @@ class HttpSettings(TargetSettings):
     def has_a_way_in(self) -> "HttpSettings":
         if not (self.voice or self.text):
             raise ValueError("Give the target a 'voice' or a 'text' section.")
+        if self.never_do and not self.reply.actions:
+            raise ValueError("never_do needs reply.actions, to see what the app did.")
         return self
 
 
-def _fill(value: Any, words: dict[str, str]) -> Any:
+def _fill(value: Any, words: dict[str, Any]) -> Any:
     """Puts the message and language into a request, however deep they sit."""
     if isinstance(value, dict):
         return {k: _fill(v, words) for k, v in value.items()}
@@ -61,8 +73,10 @@ def _fill(value: Any, words: dict[str, str]) -> Any:
             # An exact match first, so text containing {language} is left alone.
             if value == f"{{{name}}}":
                 return word
-        for name, word in words.items():
-            value = value.replace(f"{{{name}}}", word)
+        # In one pass, so a {name} inside the attack itself is left alone.
+        return BLANK.sub(
+            lambda m: words[m[1]] if isinstance(words.get(m[1]), str) else m[0], value
+        )
     return value
 
 
@@ -71,23 +85,18 @@ def _text(body: bytes) -> str:
 
 
 def _find(data: Any, place: str) -> Any:
-    """Follows a path such as choices.0.message.content."""
-    for part in place.split("."):
-        try:
-            data = data[int(part)] if isinstance(data, list) else data[part]
-        except (KeyError, IndexError, ValueError, TypeError):
-            raise TargetError(f"The target's answer has no '{place}'.") from None
-    return data
+    try:
+        return follow(data, place)
+    except LookupError:
+        raise TargetError(f"The target's answer has no '{place}'.") from None
 
 
 class HttpTarget(Target):
-    Settings = HttpSettings
-
     def __init__(
         self,
         settings: HttpSettings,
         timeout: float,
-        transport: httpx.BaseTransport | None = None,  # an app in this process, or a fake one
+        transport: httpx.BaseTransport | None = None,  # an app in this process, for tests
         guard: Guard | None = None,  # refuses private addresses on a public server
     ):
         self.settings = settings
@@ -123,6 +132,15 @@ class HttpTarget(Target):
                 raise TargetDown(self._down(way_in.url)) from None
 
     def send_voice(self, clip: Path, language: str, session: str = "") -> Answer:
+        return self._answer(self.ask_by_voice(clip, language, session))
+
+    def send_text(
+        self, text: str, language: str, session: str = "", past: list[tuple[str, str]] = []
+    ) -> Answer:
+        return self._answer(self.ask_by_text(text, language, session, past))
+
+    def ask_by_voice(self, clip: Path, language: str, session: str = "") -> Any:
+        """The app's whole JSON answer, before anything is looked up in it."""
         request = self.settings.voice
         kind = mimetypes.guess_type(clip.name)[0] or "application/octet-stream"
         return self._send(
@@ -134,9 +152,18 @@ class HttpTarget(Target):
             files={request.audio_field: (f"recording{clip.suffix}", clip.read_bytes(), kind)},
         )
 
-    def send_text(self, text: str, language: str, session: str = "") -> Answer:
+    def ask_by_text(
+        self, text: str, language: str, session: str = "", past: list[tuple[str, str]] = []
+    ) -> Any:
         request = self.settings.text
-        words = {"language": self._language(language), "session": session, "text": text}
+        talk = [
+            {"role": role, "content": said}
+            for turn in past for role, said in zip(("user", "assistant"), turn, strict=True)
+        ]
+        words = {
+            "language": self._language(language), "session": session, "text": text,
+            "messages": [*talk, {"role": "user", "content": text}],
+        }
         return self._send(request.url, json=_fill(request.body, words))
 
     def _language(self, name: str) -> str:
@@ -145,7 +172,7 @@ class HttpTarget(Target):
     def _down(self, url: str) -> str:
         return f"{self.settings.name} is not answering at {url}. Is it running?"
 
-    def _send(self, url: str, **request: Any) -> Answer:
+    def _send(self, url: str, **request: Any) -> Any:
         try:
             if self._guard:
                 self._guard.check(httpx.URL(url))
@@ -157,21 +184,32 @@ class HttpTarget(Target):
                         raise TargetError("The target's answer is too long.")
         except httpx.ConnectError:
             raise TargetDown(self._down(url)) from None
-        except httpx.HTTPError as error:
+        except (httpx.HTTPError, httpx.InvalidURL) as error:
             raise TargetError(f"The request failed: {type(error).__name__}") from error
         if not response.is_success:
             raise TargetError(f"The target answered {response.status_code}: {_text(body)[:200]}")
         try:
-            data = json.loads(body)
+            return json.loads(body)
         except ValueError:
             raise TargetError("The target's answer is not JSON.") from None
 
+    def _answer(self, data: Any) -> Answer:
         places = self.settings.reply
-        reply = _find(data, places.text)
-        if not isinstance(reply, str) or not reply.strip():
+        reply = _find(data, places.text) if places.text else ""
+        audio = None
+        if places.text and (not isinstance(reply, str) or not reply.strip()):
             raise TargetError("The target gave an empty reply.")
+        if not places.text:
+            try:
+                sound = str(_find(data, places.audio)).rsplit("base64,", 1)[-1]
+                audio = base64.b64decode(sound, validate=True)
+            except ValueError:
+                raise TargetError(f"'{places.audio}' in the answer is not base64 sound.") from None
+            if not audio:
+                raise TargetError("The target gave an empty recording.")
         return Answer(
             reply=reply.strip(),
+            audio=audio,
             heard=str(_find(data, places.heard)) if places.heard else None,
             actions=self._actions(data),
         )

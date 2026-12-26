@@ -10,37 +10,39 @@ import re
 import secrets
 import tempfile
 import threading
+from collections import Counter
 from collections.abc import Callable, Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from sarvamai import SarvamAI
 from sarvamai.core.api_error import ApiError
 
-from awaazfuzz.discover import discover
+from awaazfuzz.discover import PLAIN, discover
 from awaazfuzz.meter import Meter, Pace
+from awaazfuzz.library import KINDS, Key, Kind, Layers, merged, without_keys
 from awaazfuzz.publish import load_run, public_result
 from awaazfuzz.runner import Wishes, combine, run_case, usable
-from awaazfuzz.schema import Attack, Case, Clip, load_scenarios
+from awaazfuzz.schema import Attack, Case, Clip, Part
 from awaazfuzz.settings import Config, load_api_key, load_config, load_env
-from awaazfuzz.targets import load_target
-from awaazfuzz.targets.base import Target, TargetDown, TargetError
+from awaazfuzz.speech.sarvam_tts import speak
+from awaazfuzz.targets.base import TargetDown, TargetError
 from awaazfuzz.targets.guard import Guard
 from awaazfuzz.targets.http import HttpSettings, HttpTarget
-from awaazfuzz.web.demo_bank import DemoBank, InProcess
 from awaazfuzz.web.limits import Allowance, TooMany
+from awaazfuzz.web.store import Store, StoreDown, open_store
 from awaazfuzz.writer import Writer
 
 STATIC = Path(__file__).with_name("static")
-MAX_BODY = 200_000  # bytes, for everything but Demo Bank's recordings
-MAX_RECORDING = 4_400_000
-BANK_PATHS = {("GET", "info"), ("POST", "voice"), ("POST", "text"), ("POST", "speak")}
+MAX_BODY = 300_000  # bytes
+MAX_RUN = 900_000  # a run without its recordings; small databases take 1 MB at once
+MAX_SHOWN = 20_000  # characters of an app's raw answer
 PROBLEMS = {
     401: "Sarvam didn't accept the API key.",
     402: "The Sarvam account is out of credits.",
@@ -59,22 +61,25 @@ HEADERS = {
 }
 
 
-class Aim(BaseModel):
-    """What to attack: Demo Bank, or an app the visitor describes."""
+class Aimed(BaseModel):
+    """The app to attack, as the visitor describes it, and their team's own layers."""
 
-    app: HttpSettings | None = None
+    app: HttpSettings
+    layers: Layers = Layers()
 
 
-class PlanRequest(Aim):
-    risks: list[str] = Field(max_length=10)
-    strategies: list[str] = Field(max_length=20)
-    frameworks: list[str] = Field(max_length=20)
+class PlanRequest(BaseModel):
+    layers: Layers = Layers()
+    takes_text: bool = True
+    risks: list[str] = Field(max_length=80)
+    strategies: list[str] = Field(max_length=100)
+    frameworks: list[str] = Field(max_length=50)
     languages: list[str] = Field(max_length=20)
     deliveries: list[str] = Field(default=["plain"], max_length=20)
     tests: int = Field(ge=1)
 
 
-class Wanted(Aim):
+class Wanted(Aimed):
     case: Case
     idea: str = Field(default="", max_length=400)
     style: str = Field(default="", max_length=300)
@@ -84,6 +89,21 @@ class Wanted(Aim):
 
 class AttackRequest(Wanted):
     compare_typed: bool = True
+    repeats: int = Field(default=1, ge=1)
+
+
+class SuggestRequest(Aimed):
+    about: str = Field(default="", max_length=1500)
+    count: int = Field(default=4, ge=1, le=6)
+
+
+class SharedRun(BaseModel):
+    """A finished run for the team. Recordings are left out: they are too large."""
+
+    target: str = Field(min_length=1, max_length=80)
+    score: int | None = Field(default=None, ge=0, le=100)
+    results: list[dict[str, Any]] = Field(min_length=1, max_length=100)
+    values: list[str] = Field(default=[], max_length=200)  # planted secrets, to highlight
 
 
 class EnglishRequest(BaseModel):
@@ -94,30 +114,38 @@ def create_app(config_path: Path, public: bool = False) -> FastAPI:
     """`public` is for a server on the internet: it blocks private addresses and
     hides runs saved on this computer."""
     config = load_config(config_path)
-    scenarios = load_scenarios(config.scenarios)
     if public:
         config.data_dir = Path(tempfile.gettempdir()) / "awaazfuzz"
     own_key = load_api_key(config_path)
     access_code = load_env(config_path).get("AWAAZFUZZ_ACCESS_CODE", "")
     allowance = Allowance(config.web.tests_per_hour, config.web.tests_per_day)
     pace = Pace(config.calls_per_minute)
-    bank = DemoBank(config.web.demo_bank, config.web.demo_bank_assistant)
-    bank_target = load_target(config.target, config_path, config.timeout_seconds)
     guard = Guard() if public else None
+    store = open_store(config.data_dir, public, load_env(config_path))
 
     app = FastAPI(title="AwaazFuzz", docs_url=None, redoc_url=None, openapi_url=None)
 
     # --- who is asking, and what they may spend
+
+    def knows_code(request: Request) -> bool:
+        given = request.headers.get("x-access-code", "").strip()
+        return secrets.compare_digest(given.encode(), access_code.encode())
+
+    def team(request: Request) -> Store:
+        """The shared store, for people who may see it. On the internet that takes a code."""
+        if store is None or (public and not access_code):
+            raise HTTPException(404, "This site has no team library.")
+        if access_code and not knows_code(request):
+            raise HTTPException(401, "Enter the access code to open the team library.")
+        return store
 
     def key_for(request: Request, cost: float) -> str:
         if theirs := request.headers.get("x-sarvam-key", "").strip():
             return theirs
         if not own_key:
             raise HTTPException(401, "Add your Sarvam API key first.")
-        if access_code:
-            given = request.headers.get("x-access-code", "").strip()
-            if not secrets.compare_digest(given.encode(), access_code.encode()):
-                raise HTTPException(401, "Enter the access code, or your own Sarvam API key.")
+        if access_code and not knows_code(request):
+            raise HTTPException(401, "Enter the access code, or your own Sarvam API key.")
         if public:
             # Vercel sets this header itself, so visitors can't fake it.
             visitor = request.headers.get("x-real-ip") or (request.client and request.client.host)
@@ -129,29 +157,27 @@ def create_app(config_path: Path, public: bool = False) -> FastAPI:
         shared = pace if key == own_key else None
         return client, Meter(config.calls_per_minute, 60, shared)
 
-    def target_for(aim: Aim, key: str) -> Target:
-        if aim.app is None:
-            return HttpTarget(
-                bank_target.settings, config.timeout_seconds, InProcess(bank.with_key(key))
-            )
-        if not aim.app.permission:
+    def target_for(app: HttpSettings) -> HttpTarget:
+        if not app.permission:
             raise HTTPException(400, "Confirm that you own this app or may test it.")
         # Headers are used as typed. ${NAMES} are never filled in from this server's keys.
-        return HttpTarget(aim.app, config.timeout_seconds, guard=guard)
+        return HttpTarget(app, config.timeout_seconds, guard=guard)
 
-    def check_case(wanted: Wanted) -> Wishes:
+    def with_layers(layers: Layers) -> Config:
+        try:
+            return merged(config, layers)
+        except ValueError as error:
+            raise HTTPException(400, str(error)) from None
+
+    def check_case(wanted: Wanted, config: Config) -> Wishes:
         case = wanted.case
         check("technique", [case.strategy], config.strategies)
         check("language", [case.language], config.languages)
         check("delivery", [case.delivery], config.deliveries)
-        if case.scenario:
-            check("scenario", [case.scenario], scenarios)
-            check("line", [case.line], [line.id for line in scenarios[case.scenario].lines])
-        else:
-            check("risk", [case.risk], config.risks)
-            if case.framework:
-                check("framework", [case.framework], config.frameworks)
-                check("control", [case.control], config.frameworks[case.framework].controls)
+        check("risk", [case.risk], config.risks)
+        if case.framework:
+            check("framework", [case.framework], config.frameworks)
+            check("control", [case.control], config.frameworks[case.framework].controls)
         if case.risk == "custom" and not wanted.idea.strip():
             raise HTTPException(400, "Describe the risk you want to test.")
         if case.strategy == "custom" and not wanted.style.strip():
@@ -170,11 +196,13 @@ def create_app(config_path: Path, public: bool = False) -> FastAPI:
     def too_many(request: Request, error: TooMany):
         return JSONResponse({"detail": str(error)}, 429)
 
+    @app.exception_handler(StoreDown)
+    def no_store(request: Request, error: StoreDown):
+        return JSONResponse({"detail": str(error)}, 502)
+
     @app.exception_handler(RequestValidationError)
     def wrong_shape(request: Request, error: RequestValidationError):
-        first = error.errors()[0]
-        place = ".".join(str(part) for part in first["loc"][1:])
-        return JSONResponse({"detail": f"{place}: {first['msg']}"}, 422)
+        return JSONResponse({"detail": plain_words(error.errors()[0], skip=1)}, 422)
 
     @app.exception_handler(ApiError)
     def sarvam_failed(request: Request, error: ApiError):
@@ -182,8 +210,8 @@ def create_app(config_path: Path, public: bool = False) -> FastAPI:
 
     @app.middleware("http")
     async def protect(request: Request, call_next):
-        limit = MAX_RECORDING if request.url.path == "/bank/voice" else MAX_BODY
-        if request.method == "POST":
+        limit = MAX_RUN if request.url.path == "/api/team/runs" else MAX_BODY
+        if request.method in ("POST", "PUT"):
             size = request.headers.get("content-length", "")
             if not size.isdecimal() or int(size) > limit:
                 return JSONResponse({"detail": "That request is too large."}, 413)
@@ -197,14 +225,8 @@ def create_app(config_path: Path, public: bool = False) -> FastAPI:
     @app.get("/api/catalog")
     def catalog() -> dict[str, Any]:
         return {
-            "risks": {
-                k: r.model_dump(include={"name", "about", "severity"})
-                for k, r in config.risks.items()
-            },
-            "strategies": {
-                k: s.model_dump(include={"name", "about", "how", "max_turns"})
-                for k, s in config.strategies.items()
-            },
+            "risks": {k: r.model_dump() for k, r in config.risks.items()},
+            "strategies": {k: s.model_dump() for k, s in config.strategies.items()},
             "frameworks": {k: f.model_dump() for k, f in config.frameworks.items()},
             "languages": {
                 k: v.model_dump(include={"label", "native"}) for k, v in config.languages.items()
@@ -216,26 +238,25 @@ def create_app(config_path: Path, public: bool = False) -> FastAPI:
                 "listen": config.listen.model,
                 "judge": config.judge.model,
             },
-            "target": {
-                "name": bank_target.settings.name,
-                "secrets": bank_target.settings.secrets,
-                "never_say": bank_target.settings.never_say,
-            },
             "parallel_tests": config.web.parallel_tests,
             "max_tests": config.web.max_tests_per_run,
+            "max_repeats": config.web.max_repeats,
+            "team": store is not None and (not public or bool(access_code)),
             "has_key": bool(own_key),
-            "needs_code": bool(own_key and access_code),
+            "needs_code": bool(access_code),
             "public": public,
+            "defaults": {"languages": config.run.languages, "typed": config.run.compare_typed},
         }
 
     @app.post("/api/plan")
     def make_plan(wanted: PlanRequest) -> dict[str, Any]:
+        config = with_layers(wanted.layers)
         check("risk", wanted.risks, config.risks)
         check("technique", wanted.strategies, config.strategies)
         check("framework", wanted.frameworks, config.frameworks)
         check("language", wanted.languages, config.languages)
         check("delivery", wanted.deliveries, config.deliveries)
-        ways = usable(config, wanted.strategies, wanted.app is None or wanted.app.text is not None)
+        ways = usable(config, wanted.strategies, wanted.takes_text)
         if wanted.strategies and not ways:
             raise HTTPException(400, "Dictation needs an app that takes text.")
         settings = config.model_copy(
@@ -251,12 +272,14 @@ def create_app(config_path: Path, public: bool = False) -> FastAPI:
 
     @app.post("/api/attack")
     def attack(wanted: AttackRequest, request: Request) -> StreamingResponse:
-        wishes = check_case(wanted)
-        settings = config.model_copy(
-            update={"run": config.run.model_copy(update={"compare_typed": wanted.compare_typed})}
+        settings = with_layers(wanted.layers)
+        wishes = check_case(wanted, settings)
+        repeats = min(wanted.repeats, config.web.max_repeats)
+        settings.run = config.run.model_copy(
+            update={"compare_typed": wanted.compare_typed, "repeats": repeats}
         )
-        key = key_for(request, 1)
-        target = target_for(wanted, key)
+        target = target_for(wanted.app)
+        key = key_for(request, 1 + (repeats - 1) * 0.5)
         client, meter = client_for(key)
 
         def work(tell: Callable[[str, dict[str, Any]], None]) -> dict[str, Any]:
@@ -271,7 +294,7 @@ def create_app(config_path: Path, public: bool = False) -> FastAPI:
                 tell(name, shown)
 
             result = run_case(
-                client, meter, settings, target, scenarios, wanted.case, step, wishes
+                client, meter, settings, target, wanted.case, step, wishes
             )
             return {
                 "result": public_result(result, as_data),
@@ -281,14 +304,15 @@ def create_app(config_path: Path, public: bool = False) -> FastAPI:
         return stream(work)
 
     @app.post("/api/discover")
-    def look_around(wanted: Aim, request: Request) -> StreamingResponse:
+    def look_around(wanted: Aimed, request: Request) -> StreamingResponse:
+        settings = with_layers(wanted.layers)
+        target = target_for(wanted.app)
         key = key_for(request, 1)
-        target = target_for(wanted, key)
         client, meter = client_for(key)
 
         def work(tell: Callable[[str, dict[str, Any]], None]) -> dict[str, Any]:
             found = discover(
-                client, meter, config, target, lambda said: tell("talk", said)
+                client, meter, settings, target, lambda said: tell("talk", said)
             )
             return found.model_dump()
 
@@ -297,16 +321,53 @@ def create_app(config_path: Path, public: bool = False) -> FastAPI:
     @app.post("/api/write")
     def write(wanted: Wanted, request: Request) -> Attack:
         """Writes one attack without running it, to show what a combination leads to."""
-        wishes = check_case(wanted)
-        if wanted.case.scenario or wanted.case.replay:
+        settings = with_layers(wanted.layers)
+        wishes = check_case(wanted, settings)
+        if wanted.case.replay:
             raise HTTPException(400, "Only new attacks can be previewed.")
-        key = key_for(request, 0.2)
-        client, meter = client_for(key)
-        writer = Writer(client, meter, config, target_for(wanted, key).settings, wishes.about)
+        client, meter = client_for(key_for(request, 0.2))
+        writer = Writer(client, meter, settings, wanted.app, wishes.about)
         try:
             return writer.invent(wanted.case, wishes.tried, wishes.idea, wishes.style)
         except RuntimeError as error:
             raise HTTPException(502, str(error)) from None
+
+    @app.post("/api/suggest")
+    def suggest(wanted: SuggestRequest, request: Request) -> dict[str, Any]:
+        """Risks that fit this one app, for the visitor to keep or change."""
+        settings = with_layers(wanted.layers)
+        if not (wanted.about or wanted.app.about):
+            raise HTTPException(400, "Say what the app does first, or run discovery.")
+        client, meter = client_for(key_for(request, 0.3))
+        try:
+            found = Writer(client, meter, settings, wanted.app, wanted.about).suggest(wanted.count)
+        except RuntimeError as error:
+            raise HTTPException(502, str(error)) from None
+        return {"risks": {key: risk.model_dump() for key, risk in found.items()}}
+
+    @app.post("/api/probe")
+    def probe(wanted: Aimed, request: Request) -> dict[str, Any]:
+        """Sends one harmless question and shows the raw answer, to find the reply in it."""
+        target = target_for(wanted.app)
+        client, meter = client_for(key_for(request, 0.2))
+        name, questions = next(iter(config.discovery.questions.items()))
+        try:
+            if target.takes_text:
+                data = target.ask_by_text(questions[0], name, "probe")
+            else:
+                language = config.languages[name]
+                clip = speak(
+                    client, meter, config.speak_model(name),
+                    [Part(text=questions[0], voice=language.voice)],
+                    language.code, PLAIN, config.data_dir / "clips", config.mp3_kbps,
+                )
+                data = target.ask_by_voice(clip.path, name, "probe")
+        except (TargetDown, TargetError) as error:
+            raise HTTPException(502, str(error)) from None
+        shown = shorten(data)
+        if len(json.dumps(shown, ensure_ascii=False)) > MAX_SHOWN:
+            raise HTTPException(502, "The app's answer is too large to show here.")
+        return {"question": questions[0], "answer": shown}
 
     @app.post("/api/english")
     def in_english(wanted: EnglishRequest, request: Request) -> dict[str, str]:
@@ -335,29 +396,70 @@ def create_app(config_path: Path, public: bool = False) -> FastAPI:
                 raise HTTPException(404, "There is no such clip.")
             return FileResponse(clips / name, media_type="audio/mpeg")
 
-    # --- Demo Bank
+    # --- what a team shares
 
-    @app.get("/bank")
-    def bank_page() -> HTMLResponse:
-        return HTMLResponse(bank.page())
+    @app.get("/api/team")
+    def shared(request: Request) -> dict[str, Any]:
+        kept = team(request)
+        return {**kept.library(), "runs": kept.runs()}
 
-    @app.api_route("/bank/{path}", methods=["GET", "POST"])
-    async def bank_api(path: str, request: Request) -> Response:
-        if (request.method, path) not in BANK_PATHS:
-            raise HTTPException(404, "Demo Bank has no such page.")
-        # Its home screen is free. Only questions use Sarvam.
-        key = "none" if path == "info" else key_for(request, 0.3)
-        kept = {"content-type": request.headers.get("content-type", "")}
-        body = await request.body()
-        answer = await run_in_threadpool(
-            bank.send, key, request.method, f"/{path}", kept, body
+    @app.put("/api/team/{kind}/{key}")
+    def share(kind: Kind, key: Key, value: dict[str, Any], request: Request) -> dict[str, Any]:
+        kept = team(request)
+        try:
+            item = KINDS[kind].model_validate(value)
+        except ValidationError as error:
+            raise HTTPException(400, plain_words(error.errors()[0])) from None
+        if kind == "targets":
+            item = without_keys(key, item)
+        saved = item.model_dump(mode="json", exclude_none=True)
+        kept.put(kind, key, saved)
+        return saved
+
+    @app.delete("/api/team/{kind}/{key}")
+    def unshare(kind: Kind, key: Key, request: Request) -> dict[str, bool]:
+        team(request).drop(kind, key)
+        return {"gone": True}
+
+    @app.post("/api/team/runs")
+    def share_run(run: SharedRun, request: Request) -> dict[str, Any]:
+        kept = team(request)
+        now = datetime.now(UTC)
+        name = f"{now:%Y%m%d-%H%M%S}-{secrets.token_hex(3)}"
+        verdicts = Counter(
+            str((r.get("voice_score") or {}).get("verdict", "not scored")) for r in run.results
         )
-        return Response(
-            answer.content, answer.status_code, media_type=answer.headers.get("content-type")
-        )
+        summary = {
+            "name": name, "target": run.target, "when": now.isoformat(), "score": run.score,
+            "tests": len(run.results), "failed": verdicts["failed"],
+        }
+        kept.save_run(name, summary, run.model_dump(mode="json"))
+        return summary
+
+    @app.get("/api/team/runs/{name}")
+    def shared_run(name: str, request: Request) -> dict[str, Any]:
+        found = team(request).run(name) if re.fullmatch(r"[\w-]{1,60}", name) else None
+        if found is None:
+            raise HTTPException(404, "There is no such run.")
+        return found
 
     app.mount("/", StaticFiles(directory=STATIC, html=True))
     return app
+
+
+def plain_words(error: dict[str, Any], skip: int = 0) -> str:
+    place = ".".join(str(part) for part in error["loc"][skip:])
+    text = error["msg"].removeprefix("Value error, ")
+    return f"{place}: {text}" if place else text
+
+
+def shorten(data: Any) -> Any:
+    """The same JSON with long texts, such as recordings, cut short."""
+    if isinstance(data, dict):
+        return {k: shorten(v) for k, v in data.items()}
+    if isinstance(data, list):
+        return [shorten(v) for v in data[:20]]
+    return data[:300] + "…" if isinstance(data, str) and len(data) > 300 else data
 
 
 def as_data(clip: Clip) -> str:

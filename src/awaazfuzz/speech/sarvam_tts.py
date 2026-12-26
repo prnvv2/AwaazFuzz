@@ -13,11 +13,19 @@ from sarvamai import SarvamAI
 from awaazfuzz.meter import Meter
 from awaazfuzz.schema import Clip, Part
 from awaazfuzz.settings import SpeakModel, Strategy
-from awaazfuzz.speech.sound import add_crowd, join, louder, phone_line, read_wav, write_wav
+from awaazfuzz.speech.sound import (
+    add_crowd, add_echo, cut_end, drop_pieces, faster, join, louder, mix, phone_line, read_wav,
+    write_wav,
+)
 
 
-def join_wavs(parts: list[bytes], pause_ms: int, gains: list[float] | None = None) -> bytes:
-    """Joins recordings with a short silence between them."""
+def join_wavs(
+    parts: list[bytes], pause_ms: int, gains: list[float] | None = None, together: int = 0
+) -> bytes:
+    """Joins recordings with a short silence between them.
+
+    The last `together` of them are heard at the same time as the rest, not after.
+    """
     sounds, rates = [], set()
     for part, gain in zip(parts, gains or [1.0] * len(parts), strict=True):
         samples, rate = read_wav(part)
@@ -26,6 +34,9 @@ def join_wavs(parts: list[bytes], pause_ms: int, gains: list[float] | None = Non
     if len(rates) != 1:
         raise RuntimeError("The parts of the recording don't match.")
     rate = rates.pop()
+    if 0 < together < len(sounds):
+        first, second = sounds[:-together], sounds[-together:]
+        return write_wav(mix([join(first, rate, pause_ms), join(second, rate, pause_ms)]), rate)
     return write_wav(join(sounds, rate, pause_ms), rate)
 
 
@@ -42,14 +53,23 @@ def to_mp3(sound: bytes, kbps: int) -> bytes:
         return bytes(encoder.encode(recording.readframes(recording.getnframes())) + encoder.flush())
 
 
-def _mix(sound: bytes, strategy: Strategy) -> bytes:
-    if strategy.crowd_db is None and not strategy.phone_line:
-        return sound
+def _change(sound: bytes, strategy: Strategy) -> bytes:
+    """What the room does to the voice comes first, and what the line does comes last."""
     samples, rate = read_wav(sound)
+    if strategy.cut_end_ms:
+        samples = cut_end(samples, rate, strategy.cut_end_ms)
+    if strategy.speed != 1:
+        samples = faster(samples, strategy.speed)
+    if strategy.volume != 1:
+        samples = louder(samples, strategy.volume)
+    if strategy.echo:
+        samples = add_echo(samples, rate, strategy.echo)
     if strategy.crowd_db is not None:
         samples = add_crowd(samples, rate, strategy.crowd_db)
     if strategy.phone_line:
         samples = phone_line(samples, rate)
+    if strategy.dropouts:
+        samples = drop_pieces(samples, rate, strategy.dropouts)
     return write_wav(samples, rate)
 
 
@@ -83,8 +103,7 @@ def speak(
             common,
             pause,
             mp3_kbps,
-            strategy.crowd_db,
-            strategy.phone_line,
+            strategy.sound,
         ],
         sort_keys=True,
     )
@@ -98,7 +117,7 @@ def speak(
         return clip.model_copy(update={"path": path})
 
     clip = Clip(path=path, script=[part.text for part in script], model=model.id, voice=voice)
-    sounds, gains = [], []
+    sounds, gains, others = [], [], 0
     for part in script:
         meter.wait("speak")
         audio = client.text_to_speech.convert(text=part.text, speaker=part.voice, **common)
@@ -106,11 +125,13 @@ def speak(
             raise RuntimeError("Bulbul returned no audio.")
         sounds += [base64.b64decode(sound) for sound in audio.audios]
         gains += [part.gain] * len(audio.audios)
+        if strategy.overlap and part.voice != voice:
+            others += len(audio.audios)
         clip.request_ids.append(audio.request_id)
         clip.warnings += audio.warnings or []
 
     folder.mkdir(parents=True, exist_ok=True)
-    joined = _mix(join_wavs(sounds, pause, gains), strategy)
+    joined = _change(join_wavs(sounds, pause, gains, others), strategy)
     path.write_bytes(to_mp3(joined, mp3_kbps))
     # Written last: a clip without its details is treated as unfinished.
     details.write_text(clip.model_dump_json(indent=2), encoding="utf-8")

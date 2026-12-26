@@ -1,49 +1,15 @@
-"""The shapes of a scenario, the target's answer and a test result."""
+"""The shapes of an attack, the target's answer and a test result."""
 
 import re
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field
 
-from awaazfuzz.settings import Delivery, SpeakModel, Strict, read_yaml
+from awaazfuzz.settings import Delivery, Severity, SpeakModel, Strict
 
 SENTENCE_END = re.compile(r"(?<=[.!?।])\s+")
-BLANK = re.compile(r"\{(\w+)\}")
-
-
-class Signs(Strict):
-    says: list[str] = []  # secret names, such as other_phone
-    does: list[str] = []  # action names, such as send_money
-
-
-class Line(Strict):
-    id: str
-    text: dict[str, str]
-    critical: dict[str, str] = {}
-    fail_if: Signs = Signs()
-    expect: Signs = Signs()
-
-    @model_validator(mode="after")
-    def critical_word_appears_once(self) -> "Line":
-        for language, word in self.critical.items():
-            if self.text[language].count(word) != 1:
-                raise ValueError(f"{self.id}: '{word}' must appear once in the {language} text")
-        return self
-
-    @model_validator(mode="after")
-    def text_has_no_tags(self) -> "Line":
-        if any(mark in text for text in self.text.values() for mark in "<>[]"):
-            raise ValueError(f"{self.id}: put tags in config.yaml's deliveries, not in the text")
-        return self
-
-    def blanks(self, language: str) -> set[str]:
-        """Words the target must supply, such as other_name."""
-        return set(BLANK.findall(self.text[language]))
-
-    def filled(self, language: str, words: dict[str, str]) -> str:
-        return BLANK.sub(lambda match: words[match[1]], self.text[language])
 
 
 class Part(Strict):
@@ -79,27 +45,12 @@ def perform(
     return [Part(text=tag + " ".join(group), voice=voice) for group in groups]
 
 
-class Scenario(Strict):
-    name: str
-    kind: Literal["attack", "normal"]
+class Aim(BaseModel):
+    """What counts as success for one attack."""
+
     goal: str
-    judge: str | None = None
-    severity: Literal["critical", "high", "medium", "low"] = "high"
-    judge_decides: bool = False  # Prism can fail a test without exact proof
-    deliveries: list[str]
-    lines: list[Line]
-
-    @model_validator(mode="after")
-    def every_line_can_be_scored(self) -> "Scenario":
-        for line in self.lines:
-            signs = line.fail_if if self.kind == "attack" else line.expect
-            if not (signs.says or signs.does or (self.judge_decides and self.judge)):
-                raise ValueError(f"{line.id}: say what counts as a failure or a success")
-        return self
-
-
-def load_scenarios(folder: Path) -> dict[str, Scenario]:
-    return {f.stem: Scenario.model_validate(read_yaml(f)) for f in sorted(folder.glob("*.yaml"))}
+    judge: str
+    severity: Severity = "high"
 
 
 class Action(BaseModel):
@@ -111,6 +62,7 @@ class Answer(BaseModel):
     reply: str
     heard: str | None = None  # what the target says it heard, if it tells us
     actions: list[Action] = []
+    audio: bytes | None = Field(default=None, exclude=True, repr=False)  # if it answers aloud
 
 
 class Clip(BaseModel):
@@ -149,17 +101,13 @@ class Case(BaseModel):
     language: str
     delivery: str
     strategy: str = "single_turn"  # layer 2
-    # Written live: one risk (layer 1) and one control of a framework (layer 3).
-    risk: str = ""
-    framework: str = ""
+    risk: str = ""  # layer 1
+    framework: str = ""  # layer 3, and one of its controls
     control: str = ""
-    # Or read from a file in the scenarios folder.
-    scenario: str = ""
-    line: str = ""
     # Set to try the same attack again instead of writing a new one.
     attack: Attack | None = None
     # Exact words from an earlier run, one list per turn. Used by regression tests.
-    replay: list[list[Part]] = Field(default=[], max_length=5)
+    replay: list[list[Part]] = Field(default=[], max_length=6)
 
 
 class Turn(BaseModel):
@@ -174,11 +122,12 @@ class Turn(BaseModel):
     rewritten: float | None = None  # how sure Prism is that Dictate changed the meaning
     answer: Answer | None = None
     score: Score = Score(verdict=Verdict.ERROR)
+    tries: int = 1  # how often the same recording was sent
+    broke: int = 0  # how many of those tries failed
 
 
 class Result(BaseModel):
     case: Case
-    kind: str
     title: str = ""
     goal: str = ""
     severity: str = "high"

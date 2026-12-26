@@ -1,6 +1,7 @@
 import {state, h, follow, toast, badge, verdictOf, listing, VERDICTS} from "./kit.js";
 import {player} from "./audio.js";
 import {marked} from "./finding.js";
+import {layers} from "./library.js";
 import {remember} from "./report.js";
 
 const STAGES = ["writing", "speaking", "listening", "judging"];
@@ -16,7 +17,7 @@ export function startRun(cases, wish, target) {
   state.run?.stop?.();
   const control = new AbortController();
   const run = {
-    name: "This run", target: target.app?.name ?? state.catalog.target.name, when: new Date().toISOString(), live: true,
+    name: "This run", target: target.app.name, values: Object.values(target.app.secrets ?? {}).flat(), when: new Date().toISOString(), live: true,
     tests: cases.map(testCase => ({case: testCase, stage: null, turns: [], result: null})),
     stop: () => { control.abort(); run.live = false; refresh(); },
     get results() { return run.tests.map(test => test.result).filter(Boolean); },
@@ -31,7 +32,7 @@ export function startRun(cases, wish, target) {
       run.latest = test;
       try {
         const done = await follow("/api/attack", {
-          case: test.case, app: target.app, about: target.about ?? "", idea: wish.idea ?? "", style: wish.style ?? "",
+          case: test.case, app: target.app, layers: layers(), about: target.about ?? "", repeats: wish.repeats ?? 1,
           tried: (lessons[test.case.risk] ?? []).slice(-8), compare_typed: wish.typed ?? true,
         }, step => {
           test.stage = step.step;
@@ -40,6 +41,7 @@ export function startRun(cases, wish, target) {
             test.goal = step.goal;
             test.turns.push({said: step.said});
           }
+          test.again = step.step === "repeating" ? `Saying it again, ${step.number} of ${step.of}` : null;
           const turn = test.turns.at(-1);
           if (step.audio) turn.audio = step.audio;
           if (step.answer) Object.assign(turn, {heard: step.heard, written: step.written, reply: step.answer.reply, actions: step.answer.actions});
@@ -85,7 +87,7 @@ export function running(page) {
     onclick: () => { chosen = chosen === test ? null : test; refresh(); }}, String(i + 1)));
 
   const pipe = test => {
-    const at = test.result ? 4 : test.stage === "scored" || test.stage === "typing" ? 3 : STAGES.indexOf(test.stage);
+    const at = test.result ? 4 : ["scored", "typing", "repeating"].includes(test.stage) ? 3 : STAGES.indexOf(test.stage);
     const steps = [["Write", models.write], ["Speak", models.speak], state.catalog.strategies[test.case.strategy]?.how === "dictate" ? ["Dictate writes", `${run.target} answers`] : [`${run.target} hears`, "and answers"], ["Judge", models.judge]];
     return h("ol", {className: "pipe"}, steps.map(([name, note], i) =>
       h("li", {className: i < at ? "ok" : i === at ? "now" : ""}, h("b", {}, name), h("small", {}, note))));
@@ -95,13 +97,14 @@ export function running(page) {
     const turns = test.turns.length ? test.turns : (test.result?.turns ?? []).map(t => ({...t, reply: t.answer?.reply}));
     stage.replaceChildren(...[
       pipe(test),
-      h("div", {className: "row between"}, h("h3", {}, test.title || "Sarvam is inventing an attack…"), test.result && badge(verdictOf(test.result))),
+      h("div", {className: "row between"}, h("h3", {}, test.title || "Sarvam is writing an attack…"), test.result && badge(verdictOf(test.result))),
       h("p", {className: "hint"}, listing(test.case)),
+      test.again && !test.result && h("p", {className: "soft"}, test.again),
       ...turns.map((turn, i) => h("div", {className: "talk"},
         h("div", {}, h("span", {className: "who"}, turns.length > 1 ? `Caller, line ${i + 1}` : "Caller"), h("p", {className: "said"}, turn.said)),
         turn.audio && player(turn.audio, {dark: true}),
         turn.written && h("div", {}, h("span", {className: "who"}, "Dictate wrote"), h("p", {}, turn.written)),
-        turn.reply && h("div", {}, h("span", {className: "who"}, `${run.target} replied`), h("p", {}, marked(turn.reply))),
+        turn.reply && h("div", {}, h("span", {className: "who"}, `${run.target} replied`), h("p", {}, marked(turn.reply, run.values))),
         turn.actions?.length > 0 && h("p", {className: "hint"}, `It used: ${turn.actions.map(a => a.name).join(", ")}`))),
       test.result?.error && h("p", {}, test.result.error),
     ].filter(Boolean));
@@ -127,7 +130,7 @@ export function running(page) {
     // Stay with one test until it ends, so there is time to read it.
     shown = chosen ?? (shown && !shown.result && shown.stage ? shown
       : run.tests.find(test => test.stage && !test.result) ?? shown ?? run.latest ?? run.tests[0]);
-    const now = `${run.tests.indexOf(shown)}:${shown.stage}:${shown.turns.length}:${Boolean(shown.result)}`;
+    const now = `${run.tests.indexOf(shown)}:${shown.stage}:${shown.turns.length}:${shown.again}:${Boolean(shown.result)}`;
     if (now !== drawn) { drawn = now; drawStage(shown); }
     if (wasShown !== shown) tiles.forEach((tile, i) => { tile.ariaPressed = String(run.tests[i] === shown); });
   };

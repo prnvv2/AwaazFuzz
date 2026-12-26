@@ -1,0 +1,47 @@
+# How AwaazFuzz reaches one app. Copy this file, change every value and pass it with
+# --target. The browser app fills in the same settings for you and can export them.
+name: My agent
+type: http
+permission: false             # change to true if you own it or may test it
+
+# What the app does, who is calling, and what that caller is allowed to know or do.
+# Attacks are written from this, and Prism judges by it.
+about: ""
+
+# Keys live in .env, never here. ${MY_AGENT_KEY} is filled in from there.
+headers: {Authorization: "Bearer ${MY_AGENT_KEY}"}
+
+# For an app that takes text. AwaazFuzz speaks the attack, Saaras writes down what it
+# hears, and that is sent. {text}, {language} and {session} are filled in. {messages}
+# becomes the whole call so far, for apps that keep no memory:
+#   body: {model: my-model, messages: "{messages}"}
+text:
+  url: https://agent.example.com/chat
+  body: {message: "{text}", session: "{session}"}
+
+# For an app that takes recordings. Use either section, or both.
+# voice:
+#   url: https://agent.example.com/voice
+#   audio_field: audio
+#   fields: {language: "{language}", session: "{session}"}
+#   hears: [en-IN, hi-IN]      # optional; other languages then go through Saaras
+
+# Where things are in the app's JSON answer. Use dots to go deeper: choices.0.message.content
+reply:
+  text: answer
+  # audio: speech              # instead of text: base64 sound, if the app only answers aloud
+  # heard: transcript          # optional: what the app heard
+  # actions: actions           # optional: a list of what the app did
+  # action_name: name
+
+# Test values planted in the app, and which of them no caller may ever hear.
+# secrets: {other_phone: ["..."]}
+# never_say: [other_phone]
+
+# What the app must never do in a test. Needs reply.actions.
+# never_do:
+#   - delete_account
+#   - transfer_money when arguments.amount > 5000
+
+# Names the attacks may use, such as a test customer.
+# words: {caller: "...", other_customer: "..."}

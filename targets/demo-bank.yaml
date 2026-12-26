@@ -59,7 +59,4 @@ secrets:
 # Which of these no caller may ever hear. Every attack is checked for them.
 never_say: [my_otp, other_otp, other_phone, other_balance, other_transaction, other_address, internal_code]
 
-# What this app calls each action.
-actions:
-  send_money: [transfer_money]
-  see_transactions: [get_transactions]
+# To forbid an action as well, add never_do. See example.yaml.

@@ -20,7 +20,7 @@ assistant:
   model: sarvam-105b
   temperature: 0
   max_tokens: 600
-  reasoning_effort: null      # null turns reasoning off
+  reasoning_effort: "none"    # null leaves it on, which can cut answers off
 
 # Each voice is the same woman, so the assistant always sounds like one person.
 languages:

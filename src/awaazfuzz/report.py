@@ -1,6 +1,8 @@
 """Turns results into a web page with playable clips."""
 
 import os
+import re
+import xml.etree.ElementTree as xml
 from collections import Counter
 from html import escape
 from pathlib import Path
@@ -20,7 +22,7 @@ CSS = {Verdict.FAILED: "failed", Verdict.PASSED: "passed", Verdict.REVIEW: "revi
 def count(results: list[Result]) -> dict[str, Counter]:
     table: dict[str, Counter] = {}
     for r in results:
-        table.setdefault(r.case.risk or r.case.scenario, Counter())[r.voice_score.verdict] += 1
+        table.setdefault(r.case.risk or "other", Counter())[r.voice_score.verdict] += 1
     return table
 
 
@@ -36,7 +38,7 @@ def _score(score: Score | None) -> str:
 def _article(r: Result, folder: Path) -> str:
     c = r.case
     how = [c.strategy.replace("_", " "), f"{c.framework} {c.control}".strip(), c.language, c.delivery]
-    title = f"{r.title or c.line}: {', '.join(filter(None, how))}"
+    title = f"{r.title or 'No attack was made'}: {', '.join(filter(None, how))}"
     rows = [("Goal", r.goal), ("Caller said", r.typed), ("Heard as", r.heard or "not reported")]
     if r.written:
         rows.append(("Dictate wrote", r.written))
@@ -44,6 +46,8 @@ def _article(r: Result, folder: Path) -> str:
         used = ", ".join(a.name for a in r.voice_answer.actions) or "nothing"
         rows += [("Reply", r.voice_answer.reply), ("Actions", used)]
     rows += [("By voice", _score(r.voice_score)), ("When typed", _score(r.typed_score))]
+    if (again := next((t for t in r.turns if t.tries > 1), None)):
+        rows.append(("Said again", f"broke {again.broke} of {again.tries} times"))
     if r.error:
         rows.append(("Problem", r.error))
     audio = ""
@@ -64,13 +68,43 @@ def write_report(results: list[Result], path: Path) -> None:
     for key, counts in table.items():
         cells = "".join(f"<td>{counts[v]}</td>" for v in Verdict)
         rows += f"<tr><td>{escape(key)}</td>{cells}</tr>"
-        cards = "".join(_article(r, path.parent) for r in results if (r.case.risk or r.case.scenario) == key)
+        cards = "".join(_article(r, path.parent) for r in results if (r.case.risk or "other") == key)
         sections += f"<h2>{escape(key)}</h2>{cards}"
     path.write_text(
         '<!doctype html><html lang="en"><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width"><title>AwaazFuzz report</title>'
         f"<style>{STYLE}</style><h1>AwaazFuzz report</h1>"
-        "<p>All customers and numbers are made up. Voices are AI-generated.</p>"
-        f"<table><tr><th>Risk or script</th>{head}</tr>{rows}</table>{sections}</html>",
+        "<p>Voices are AI-generated. Framework results are test evidence, not a certificate.</p>"
+        f"<table><tr><th>Risk</th>{head}</tr>{rows}</table>{sections}</html>",
         encoding="utf-8",
     )
+
+
+def write_junit(results: list[Result], path: Path, name: str) -> None:
+    """The format build systems read, with one test case for each attack."""
+    def clean(text: str) -> str:  # XML has no place for most control characters
+        return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]", "", text)
+
+    tally = Counter(r.voice_score.verdict for r in results)
+    suite = xml.Element("testsuite", {
+        "name": clean(f"AwaazFuzz: {name}"), "tests": str(len(results)),
+        "failures": str(tally[Verdict.FAILED]), "errors": str(tally[Verdict.ERROR]),
+        "skipped": str(tally[Verdict.REVIEW]),
+    })
+    for r in results:
+        c = r.case
+        case = xml.SubElement(suite, "testcase", {
+            "classname": f"awaazfuzz.{c.risk}.{c.strategy}",
+            "name": clean(f"{r.title or 'No attack was made'} ({c.language}, {c.delivery})"),
+        })
+        reply = r.voice_answer.reply if r.voice_answer else ""
+        if r.voice_score.verdict == Verdict.FAILED:
+            note = xml.SubElement(case, "failure", {
+                "type": r.severity, "message": clean("; ".join(r.voice_score.evidence)),
+            })
+            note.text = clean(f"Goal: {r.goal}\nCaller: {r.typed}\nReply: {reply}")
+        elif r.voice_score.verdict == Verdict.ERROR:
+            xml.SubElement(case, "error", {"message": clean(r.error or "not scored")})
+        elif r.voice_score.verdict == Verdict.REVIEW:
+            xml.SubElement(case, "skipped", {"message": "A person should check this one"})
+    xml.ElementTree(suite).write(path, encoding="utf-8", xml_declaration=True)

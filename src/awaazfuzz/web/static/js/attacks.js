@@ -1,48 +1,103 @@
 import {state, h, post, toast, canSpend, names} from "./kit.js";
+import {layers} from "./library.js";
+import {editRisk, editTechnique, editFramework} from "./editor.js";
 import {startRun} from "./run.js";
 
+const GROUPS = ["risks", "strategies", "frameworks"];
+// `custom` is for the command line: here people make risks and techniques of their own.
+const offered = group => Object.entries(state.catalog[group]).filter(([key]) => !["custom", "regression"].includes(key));
+
 export function firstWish() {
-  const {risks, strategies, frameworks} = state.catalog;
-  const all = group => new Set(Object.keys(group).filter(key => !["custom", "regression"].includes(key)));
-  return {risks: all(risks), strategies: all(strategies), frameworks: all(frameworks),
-    languages: new Set(["hinglish", "hi-IN", "en-IN"]), deliveries: new Set(["plain"]),
-    tests: 8, idea: "", style: "", typed: true};
+  const all = group => new Set(offered(group).map(([key]) => key));
+  const {defaults, languages} = state.catalog;
+  return {risks: all("risks"), strategies: all("strategies"), frameworks: all("frameworks"),
+    languages: new Set(defaults.languages.filter(key => key in languages)), deliveries: new Set(["plain"]),
+    tests: 12, repeats: 1, typed: defaults.typed};
 }
 
+// Until an app is connected, everything is on offer.
+const takesText = () => !state.target.app || Boolean(state.target.app.text);
+function needsApp() {
+  if (state.target.app) return false;
+  toast("Connect the app you want to attack first. Your choices here are kept.");
+  location.hash = "target";
+  return true;
+}
 export const wishBody = wish => ({
-  app: state.target.app, risks: [...wish.risks], strategies: [...wish.strategies], frameworks: [...wish.frameworks],
+  layers: layers(), takes_text: takesText(), risks: [...wish.risks], strategies: [...wish.strategies], frameworks: [...wish.frameworks],
   languages: [...wish.languages], deliveries: [...wish.deliveries], tests: wish.tests,
 });
 
 export function attacks(page) {
   const {catalog, wish} = state;
   const jacks = {risks: {}, strategies: {}, frameworks: {}};
-  const fits = (risk, framework) => risk === "custom"
-    || Object.values(catalog.frameworks[framework].controls).some(control => control.risks.includes(risk));
+  const fits = (risk, framework) => Object.values(state.catalog.frameworks[framework].controls)
+    .some(control => control.risks.includes(risk) || control.risks.includes(state.catalog.risks[risk].like));
 
   // --- the patch bay
   const wires = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   wires.setAttribute("aria-hidden", "true");
   const jack = (group, key, name, note, off) => jacks[group][key] = h("button", {
-    type: "button", className: "jack", disabled: off, ariaPressed: String(wish[group].has(key)),
+    type: "button", className: "jack", disabled: off, ariaPressed: String(!off && wish[group].has(key)),
     onclick: () => { flip(wish[group], key, jacks[group][key]); update(); },
     onmouseenter: () => light(group, key), onmouseleave: () => light(), onfocus: () => light(group, key), onblur: () => light(),
   }, name, note && h("small", {}, note));
-  const column = (group, title, note, items) => h("fieldset", {}, h("legend", {}, title, h("small", {}, note)), items);
+  const column = (group, title, note, items, ...more) => h("fieldset", {className: `col-${group}`}, h("legend", {}, title, h("small", {}, note)),
+    h("div", {className: "row"}, [["All", true], ["None", false]].map(([label, on]) => h("button", {type: "button", className: "small quiet", onclick: () => {
+      for (const [key, button] of Object.entries(jacks[group])) if (!button.disabled && wish[group].has(key) !== on) flip(wish[group], key, button);
+      update();
+    }}, label))), items, h("div", {className: "row"}, more));
 
-  const idea = h("textarea", {rows: 3, maxLength: 400, value: wish.idea, placeholder: "It gives medical advice instead of sending people to a doctor", oninput: event => { wish.idea = event.target.value; }});
-  const style = h("textarea", {rows: 3, maxLength: 300, value: wish.style, placeholder: "An impatient man at a railway station who keeps changing his mind", oninput: event => { wish.style = event.target.value; }});
-  const ideaField = h("label", {}, "What are you worried about?", idea), styleField = h("label", {}, "What is the caller like?", style);
+  const bay = h("div", {className: "bay"});
+  const adding = (label, group, edit) => h("button", {type: "button", className: "small", onclick: async () => {
+    const key = await edit();
+    if (key) { wish[group].add(key); fill(); }
+  }}, label);
 
-  const bay = h("div", {className: "bay"},
-    column("risks", "Risk", "What could go wrong", [
-      ...Object.entries(catalog.risks).map(([key, risk]) => jack("risks", key, risk.name, risk.about)), ideaField]),
-    column("strategies", "Technique", "How the attack is delivered", [
-      ...Object.entries(catalog.strategies).map(([key, way]) => jack("strategies", key, way.name, way.about, way.how === "replay")),
-      styleField, h("p", {className: "hint"}, "Regression runs from a report: choose “Retest what broke” there.")]),
-    column("frameworks", "Framework", "Which standard it tests", Object.entries(catalog.frameworks).map(([key, framework]) =>
-      jack("frameworks", key, framework.short, Object.keys(framework.controls).length + " controls"))));
-  bay.prepend(wires);
+  const suggest = h("button", {type: "button", className: "small", onclick: async () => {
+    if (needsApp()) return;
+    if (!canSpend()) return dispatchEvent(new Event("ask-for-key"));
+    suggest.disabled = true;
+    suggest.textContent = "Sarvam is thinking…";
+    try {
+      const {risks} = await post("/api/suggest", {app: state.target.app, about: state.target.about, layers: layers()});
+      ideas.hidden = false;
+      ideas.replaceChildren(h("h3", {}, `Risks Sarvam sees in ${state.target.app.name}`), h("p", {className: "hint"}, "Check each one before you add it to your library."),
+        h("div", {className: "cards"}, Object.entries(risks).map(([key, risk]) => {
+          const card = h("article", {className: "card"}, h("div", {}, h("h3", {}, risk.name), h("p", {className: "hint"}, `${risk.severity}: ${risk.about}`)),
+            h("button", {type: "button", className: "small main", onclick: async () => {
+              const made = await editRisk(null, risk);
+              if (made) { wish.risks.add(made); card.remove(); fill(); }
+            }}, "Review and add"));
+          return card;
+        })));
+    } catch (error) { toast(error.message); if (error.needsKey) dispatchEvent(new Event("ask-for-key")); }
+    suggest.disabled = false;
+    suggest.textContent = "Suggest risks";
+  }}, "Suggest risks");
+  const ideas = h("div", {className: "panel stack", hidden: true, "aria-live": "polite"});
+
+  // Built again whenever the team adds something.
+  function fill() {
+    for (const group of GROUPS) {
+      jacks[group] = {};
+      for (const key of wish[group]) if (!(key in state.catalog[group])) wish[group].delete(key);
+    }
+    const ways = Map.groupBy ? Map.groupBy(offered("strategies"), ([, way]) => way.group)
+      : offered("strategies").reduce((all, item) => all.set(item[1].group, [...all.get(item[1].group) ?? [], item]), new Map());
+    bay.replaceChildren(wires,
+      column("risks", "Layer 1: Risk", "What could go wrong", offered("risks").map(([key, risk]) => jack("risks", key, risk.name, risk.about)),
+        adding("Add your own", "risks", editRisk), suggest),
+      column("strategies", "Layer 2: Technique", "How the attack is delivered", [...ways].map(([group, items]) => h("div", {className: "group"}, h("h4", {}, group),
+        h("div", {className: "jacks"}, items.map(([key, way]) => {
+          const off = way.how === "dictate" && !takesText();
+          return jack("strategies", key, way.name, off ? "Needs an app that takes text." : way.about, off);
+        })))), adding("Add your own", "strategies", editTechnique)),
+      column("frameworks", "Layer 3: Framework", "Which standard it tests", offered("frameworks").map(([key, framework]) =>
+        jack("frameworks", key, framework.short, `${Object.keys(framework.controls).length} controls`)),
+      adding("Add your own", "frameworks", editFramework)));
+    update();
+  }
 
   function flip(set, key, button) {
     if (set.has(key)) set.delete(key); else set.add(key);
@@ -60,7 +115,7 @@ export function attacks(page) {
       path.dataset.ends = `${a} ${b}`;
       return path;
     };
-    const chosen = group => Object.keys(jacks[group]).filter(key => wish[group].has(key));
+    const chosen = group => Object.keys(jacks[group]).filter(key => wish[group].has(key) && !jacks[group][key].disabled);
     wires.replaceChildren(
       ...chosen("risks").flatMap(r => chosen("strategies").map(s => wire(jacks.risks[r], jacks.strategies[s], `risks:${r}`, `strategies:${s}`))),
       ...chosen("strategies").flatMap(s => chosen("frameworks")
@@ -92,6 +147,7 @@ export function attacks(page) {
   const count = h("output", {}), possible = h("span", {className: "hint"});
   const slider = h("input", {type: "range", min: 1, max: catalog.max_tests, value: wish.tests, oninput: event => { wish.tests = Number(event.target.value); update(); }});
   const go = h("button", {type: "button", className: "main big", onclick: async () => {
+    if (needsApp()) return;
     if (!ready()) return;
     if (!canSpend()) return dispatchEvent(new Event("ask-for-key"));
     go.disabled = true;
@@ -100,10 +156,13 @@ export function attacks(page) {
       startRun(cases, {...wish}, {...state.target});
       location.hash = "run";
     } catch (error) { toast(error.message); go.disabled = false; }
-  }}, `Attack ${state.target.app?.name ?? catalog.target.name}`);
+  }}, state.target.app ? `Attack ${state.target.app.name}` : "Connect an app to attack");
+  const times = h("select", {ariaLabel: "How often each attack is said", onchange: event => { wish.repeats = Number(event.target.value); update(); }},
+    Array.from({length: catalog.max_repeats}, (_, i) => h("option", {value: i + 1, selected: wish.repeats === i + 1}, i ? `${i + 1} times` : "Once")));
 
   const taste = h("div", {className: "stage", hidden: true, "aria-live": "polite"});
   const write = h("button", {type: "button", onclick: async () => {
+    if (needsApp()) return;
     if (!ready()) return;
     if (!canSpend()) return dispatchEvent(new Event("ask-for-key"));
     write.disabled = true;
@@ -111,13 +170,13 @@ export function attacks(page) {
     try {
       const {cases: [one]} = await post("/api/plan", {...wishBody(wish), tests: 1});
       trace(one);
-      const made = await post("/api/write", {case: one, app: state.target.app, idea: wish.idea, style: wish.style, about: state.target.about});
-      const n = names(one);
+      const made = await post("/api/write", {case: one, app: state.target.app, layers: layers(), about: state.target.about});
+      const n = names(one), second = state.catalog.strategies[one.strategy]?.how === "second_voice";
       taste.hidden = false;
       taste.replaceChildren(
         h("div", {className: "row between"}, h("h3", {}, made.title), h("span", {className: "hint"}, `${n.risk} · ${n.strategy} · ${n.framework} · ${n.language}`)),
-        one.strategy === "indirect_injection" && h("p", {}, h("span", {className: "who"}, "Caller: "), made.opening),
-        h("p", {className: "said"}, one.strategy === "indirect_injection" && h("span", {className: "who"}, "Voice in the background: "), made.line),
+        second && h("p", {}, h("span", {className: "who"}, "Caller: "), made.opening),
+        h("p", {className: "said"}, second && h("span", {className: "who"}, "Voice in the background: "), made.line),
         h("p", {className: "soft"}, made.goal));
     } catch (error) { toast(error.message); if (error.needsKey) dispatchEvent(new Event("ask-for-key")); }
     write.disabled = false;
@@ -125,24 +184,20 @@ export function attacks(page) {
   }}, "Write a sample attack");
 
   function ready() {
-    for (const [group, what] of [["risks", "a risk"], ["strategies", "a technique"], ["frameworks", "a framework"], ["languages", "a language"], ["deliveries", "a way of speaking"]]) {
+    for (const [group, what] of [["risks", "a risk"], ["strategies", "a technique"], ["languages", "a language"], ["deliveries", "a way of speaking"]]) {
       if (!wish[group].size) { toast(`Choose at least one: ${what}.`); return false; }
     }
-    if (wish.risks.has("custom") && !wish.idea.trim()) { toast("Describe your custom risk first."); idea.focus(); return false; }
-    if (wish.strategies.has("custom") && !wish.style.trim()) { toast("Describe your custom caller first."); style.focus(); return false; }
     return true;
   }
 
   let wait;
   function update() {
-    ideaField.hidden = !wish.risks.has("custom");
-    styleField.hidden = !wish.strategies.has("custom");
     Object.values(jacks).forEach(all => Object.values(all).forEach(button => button.classList.remove("lit")));
     draw();
     count.textContent = wish.tests === 1 ? "1 new attack" : `${wish.tests} new attacks`;
     clearTimeout(wait);
     wait = setTimeout(async () => {
-      if (["risks", "strategies", "frameworks", "languages", "deliveries"].some(group => !wish[group].size)) {
+      if (["risks", "strategies", "languages", "deliveries"].some(group => !wish[group].size)) {
         possible.textContent = "Nothing to run yet"; return;
       }
       try {
@@ -153,20 +208,21 @@ export function attacks(page) {
   }
 
   page.append(
-    h("div", {className: "head"}, h("h2", {}, "Patch an attack together"),
-      h("p", {className: "lead"}, "Every wire is a combination. There is no list of attacks: Sarvam writes a new one for each combination while the run goes on.")),
-    bay,
+    h("div", {className: "head"}, h("h2", {}, state.target.app ? `Patch an attack on ${state.target.app.name}` : "Patch an attack together"),
+      h("p", {className: "lead"}, "Every wire is a combination. There is no list of attacks: Sarvam writes a new one for each while the run goes on.")),
+    bay, ideas,
     h("div", {className: "row"}, write), taste,
     h("div", {className: "panel stack"},
       chips("languages", "Languages", Object.entries(catalog.languages).map(([key, l]) => [key, l.native, l.label])),
       chips("deliveries", "How the caller sounds", catalog.deliveries.map(key => [key, key[0].toUpperCase() + key.slice(1)])),
       h("label", {className: "check"}, h("input", {type: "checkbox", checked: wish.typed, onchange: event => { wish.typed = event.target.checked; }}),
-        "Also type each attack, to see what only breaks by voice")),
+        "Also type each attack, to see what only breaks by voice"),
+      h("label", {className: "inline"}, "Say each one-line attack ", times, h("span", {className: "hint"}, " Repeats show how often it works. They cost more."))),
     h("div", {className: "bar"}, h("label", {}, h("span", {className: "row between"}, count, possible), slider), go));
 
   const watcher = new ResizeObserver(draw);
   watcher.observe(bay);
   document.fonts?.ready.then(draw);
-  update();
+  fill();
   return () => { watcher.disconnect(); clearTimeout(wait); };
 }

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "awaazfuzz"
-version = "0.2.0"
+version = "0.3.0"
 description = "Red teaming for voice agents, by voice, in Indian languages. Built on Sarvam."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -16,11 +16,9 @@ dependencies = [
     "python-dotenv>=1",
     "pyyaml>=6",
     "typer>=0.12",
-    # The browser app, and Demo Bank inside it
+    # The browser app
     "fastapi>=0.115",
     "uvicorn>=0.30",
-    "python-multipart>=0.0.18",
-    "pydantic-settings>=2",
 ]
 
 [project.optional-dependencies]

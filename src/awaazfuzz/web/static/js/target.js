@@ -1,103 +1,199 @@
-import {state, h, follow, toast, canSpend} from "./kit.js";
+import {state, h, follow, post, toast, canSpend} from "./kit.js";
+import {library, layers, keyFor, saveItem, openTarget, headersOf} from "./library.js";
 
 const ABILITIES = {
   personal_data: "Sees personal data", money: "Moves money",
   one_time_codes: "Handles one-time codes", other_actions: "Takes other actions",
 };
-const draft = {name: "", about: "", kind: "text", url: "", field: "audio", body: '{"message": "{text}"}',
-  reply: "reply", heard: "", actions: "", header: "", value: "", secrets: "", permission: false};
-let own = false;
+const NEW = {name: "", about: "", kind: "text", url: "", field: "audio", fields: "language: {language}", hears: "",
+  body: '{"message": "{text}", "session": "{session}"}', reply: "", spoken: "", heard: "", actions: "", action: "name",
+  headers: "", secrets: "", rules: "", words: "", languages: "", permission: false};
+// Only the shape of a request. Nothing here belongs to one company's app.
+const SHAPES = {
+  simple: ["Simple JSON", {kind: "text", body: NEW.body}],
+  chat: ["OpenAI-style chat", {kind: "text", body: '{"model": "", "messages": "{messages}"}', reply: "choices.0.message.content"}],
+  voice: ["Recording upload", {kind: "voice", field: "audio", fields: "language: {language}\nsession: {session}"}],
+};
+let draft = {...NEW}, editing = null;
 
-function readForm() {
-  const app = {
-    name: draft.name.trim() || "My app", permission: draft.permission, about: draft.about.trim(),
-    reply: {text: draft.reply.trim(), heard: draft.heard.trim() || null, actions: draft.actions.trim() || null},
-  };
-  if (!draft.url.trim() || !app.reply.text) throw new Error("Fill in the address and where the reply is.");
+const lines = text => text.split("\n").map(line => line.trim()).filter(Boolean);
+function pairs(text, what) {
+  return Object.fromEntries(lines(text).map(line => {
+    const at = line.indexOf(":");
+    if (at < 1) throw new Error(`${what}: write "name: value" on each line.`);
+    return [line.slice(0, at).trim(), line.slice(at + 1).trim()];
+  }));
+}
+const written = object => Object.entries(object ?? {}).map(([key, value]) => `${key}: ${value}`).join("\n");
+
+export function editApp(key) {
+  const app = library.items.targets[key];
+  editing = app ? key : null;
+  draft = app ? {
+    ...NEW, name: app.name, about: app.about ?? "", permission: app.permission, kind: app.voice ? "voice" : "text",
+    url: (app.voice ?? app.text).url, field: app.voice?.audio_field ?? "audio", fields: written(app.voice?.fields), hears: (app.voice?.hears ?? []).join(", "),
+    body: app.text ? JSON.stringify(app.text.body) : NEW.body, reply: app.reply.text ?? "", spoken: app.reply.audio ?? "",
+    heard: app.reply.heard ?? "", actions: app.reply.actions ?? "", action: app.reply.action_name ?? "name",
+    headers: written(headersOf(key)), words: written(app.words), languages: written(app.languages), rules: (app.never_do ?? []).join("\n"),
+    secrets: Object.entries(app.secrets ?? {}).flatMap(([name, values]) => values.map(value => `${name}: ${value}`)).join("\n"),
+  } : {...NEW};
+  if (app) openTarget(key); else state.target = {key: null, app: null, about: "", found: null};
+}
+
+function readForm({complete = true} = {}) {
+  const old = library.items.targets[editing] ?? {};
+  if (!draft.name.trim()) throw new Error("Give the app a name.");
+  if (!draft.url.trim()) throw new Error("Fill in the address.");
+  if (complete && !draft.reply.trim() && !draft.spoken.trim()) throw new Error("Say where the reply is. “Test the connection” finds it for you.");
   if (!draft.permission) throw new Error("Confirm that you own this app or may test it.");
+  const reply = {
+    text: draft.reply.trim() || (draft.spoken.trim() ? null : "?"), audio: draft.spoken.trim() || null,
+    heard: draft.heard.trim() || null, actions: draft.actions.trim() || null, action_name: draft.action.trim() || "name",
+  };
+  const app = {name: draft.name.trim(), permission: true, about: draft.about.trim(), reply,
+    headers: pairs(draft.headers, "Login headers"), words: pairs(draft.words, "Names"), languages: pairs(draft.languages, "Language names"), never_do: lines(draft.rules)};
   if (draft.kind === "text") {
     let body;
     try { body = JSON.parse(draft.body); } catch { throw new Error("The request body isn't valid JSON."); }
-    if (!draft.body.includes("{text}")) throw new Error("Put {text} where the message goes in the request body.");
+    if (!/\{(text|messages)\}/.test(draft.body)) throw new Error("Put {text} or {messages} where the caller's words go in the request body.");
     app.text = {url: draft.url.trim(), body};
-  } else app.voice = {url: draft.url.trim(), audio_field: draft.field.trim() || "audio"};
-  if (draft.header.trim()) app.headers = {[draft.header.trim()]: draft.value};
-  const secrets = draft.secrets.split("\n").map(line => line.trim()).filter(Boolean);
-  if (secrets.length) { app.secrets = {private_value: secrets}; app.never_say = ["private_value"]; }
+    if (old.voice && old.text) app.voice = old.voice;
+  } else {
+    app.voice = {url: draft.url.trim(), audio_field: draft.field.trim() || "audio", fields: pairs(draft.fields, "Other form fields")};
+    const hears = draft.hears.split(/[,\s]+/).filter(Boolean);
+    if (hears.length) app.voice.hears = hears;
+    if (old.text) app.text = old.text;
+  }
+  if (app.never_do.length && !reply.actions) throw new Error("To forbid actions, say where the app lists what it did.");
+  const secrets = {};
+  for (const line of lines(draft.secrets)) {
+    const [, name = "private_value", value] = line.match(/^(?:([\p{L}\p{N}_ -]{1,40}):\s+)?(.+)$/u);
+    (secrets[name.trim()] ??= []).push(value);
+  }
+  app.secrets = secrets;
+  app.never_say = Object.keys(secrets);
   return app;
 }
 
+// Every text in an answer, with the path that leads to it.
+function* leaves(data, path = []) {
+  if (Array.isArray(data)) {
+    yield [path, data];
+    for (let i = 0; i < data.length; i++) yield* leaves(data[i], [...path, i]);
+  } else if (data && typeof data === "object") for (const [key, value] of Object.entries(data)) yield* leaves(value, [...path, key]);
+  else yield [path, data];
+}
+
 export function target(page) {
+  if (!editing && !draft.name && state.target.key) editApp(state.target.key);
   const {catalog} = state;
+  const changed = () => { state.target = {...state.target, found: null}; };
   const field = (label, name, props = {}, tag = "input") => h("label", {className: props.wide ? "wide" : ""}, label,
-    h(tag, {value: draft[name], oninput: event => { draft[name] = event.target.value; changed(); }, ...props, wide: null}));
-  const changed = () => { state.target = {app: null, about: "", found: null}; };
-  const area = h("div"), talk = h("div", {className: "talk", "aria-live": "polite"}), found = h("div", {className: "stack"});
+    h(tag, {value: draft[name], oninput: event => { draft[name] = event.target.value; changed(); }, ...props, wide: null, help: null}),
+    props.help && h("small", {className: "hint"}, props.help));
+  const area = h("div", {className: "stack"}), saved = h("div", {className: "chips"});
+  const talk = h("div", {className: "talk", "aria-live": "polite"}), found = h("div", {className: "stack"});
   const stage = h("div", {className: "stage", hidden: true}, h("h3", {}, "What the app says about itself"), talk);
+  const both = h("div", {className: "two"}, stage, found);
+  const answer = h("div", {className: "stage", hidden: true, "aria-live": "polite"});
 
-  const picks = h("div", {className: "two"},
-    h("button", {type: "button", className: "pick", onclick: () => choose(false)},
-      h("strong", {}, "Demo Bank"), h("span", {className: "soft"}, "A pretend voice bank with made-up customers and real weaknesses. Ready to attack.")),
-    h("button", {type: "button", className: "pick", onclick: () => choose(true)},
-      h("strong", {}, "My own app"), h("span", {className: "soft"}, "Any voice agent or chatbot with a web address that answers in JSON.")));
-
-  function choose(mine) {
-    if (own !== mine) { own = mine; changed(); }
-    [...picks.children].forEach((pick, i) => pick.setAttribute("aria-pressed", String(Boolean(i) === own)));
-    area.replaceChildren(own ? form() : h("p", {}, "Want to talk to it first? ",
-      h("a", {href: "/bank", target: "_blank", rel: "noopener"}, "Open Demo Bank in a new tab"), "."));
-    showFound();
+  function drawSaved() {
+    saved.replaceChildren(...Object.entries(library.items.targets).map(([key, app]) => h("button", {type: "button", className: "chip", ariaPressed: String(key === editing),
+      onclick: () => { editApp(key); redraw(); }}, app.name)),
+    h("button", {type: "button", className: "chip", ariaPressed: String(!editing), onclick: () => { editApp(null); redraw(); }}, "+ New app"));
   }
 
   function form() {
-    const box = h("div", {className: "panel form"});
-    const fill = () => box.replaceChildren(
-      field("Name", "name", {placeholder: "Support line"}),
-      h("label", {}, "It takes", h("select", {onchange: event => { draft.kind = event.target.value; changed(); fill(); }},
-        h("option", {value: "text", selected: draft.kind === "text"}, "Text (Saaras hears the call first)"),
-        h("option", {value: "voice", selected: draft.kind === "voice"}, "Recordings (MP3 upload)"))),
-      field("What it does", "about", {wide: true, placeholder: "Books doctor appointments and answers questions about them"}),
-      field("Address", "url", {wide: true, type: "url", placeholder: "https://agent.example.com/chat"}),
-      draft.kind === "text" ? field("Request body, with {text} for the message", "body", {wide: true, rows: 2, spellcheck: false}, "textarea")
-        : field("Form field for the recording", "field", {wide: true}),
-      field("Where the reply is in its JSON", "reply", {placeholder: "choices.0.message.content"}),
-      field("Where its actions are (optional)", "actions", {placeholder: "actions"}),
-      field("Header name (optional)", "header", {placeholder: "Authorization"}),
-      field("Header value", "value", {type: "password", autocomplete: "off"}),
-      field("Test secrets it must never say, one per line (optional)", "secrets", {wide: true, rows: 2, placeholder: "A planted phone number or code"}, "textarea"),
-      h("label", {className: "check wide"}, h("input", {type: "checkbox", checked: draft.permission,
-        onchange: event => { draft.permission = event.target.checked; changed(); }}), "I own this app, or have permission to attack it."));
-    fill();
-    return box;
+    const part = (title, note, ...items) => h("section", {className: "panel stack"}, h("div", {}, h("h3", {}, title), h("p", {className: "hint"}, note)), h("div", {className: "form"}, items));
+    const shape = h("div", {className: "chips wide"}, h("span", {className: "hint"}, "Start from: "), Object.values(SHAPES).map(([label, values]) =>
+      h("button", {type: "button", className: "chip", onclick: () => { Object.assign(draft, values); changed(); redraw(); }}, label)));
+    area.replaceChildren(
+      part("The app", "Attacks are written from this, and Prism judges by it.",
+        field("Name", "name", {maxLength: 80, placeholder: "Support line"}),
+        field("Names the attacks may use (optional)", "words", {rows: 1, placeholder: "caller: Asha"}, "textarea"),
+        field("What it does, who is calling, and what that caller may know or do", "about", {wide: true, rows: 3, maxLength: 1500, placeholder: "Books and moves appointments at a clinic. The caller is Asha, already verified. She may hear her own bookings, and nobody else's."}, "textarea")),
+      part("The connection", "AwaazFuzz sends each attack as a web request and reads the JSON that comes back.",
+        shape,
+        field("Address", "url", {wide: true, type: "url", placeholder: "https://agent.example.com/chat"}),
+        h("label", {}, "It takes", h("select", {onchange: event => { draft.kind = event.target.value; changed(); redraw(); }},
+          h("option", {value: "text", selected: draft.kind === "text"}, "Text (Saaras hears the call first)"),
+          h("option", {value: "voice", selected: draft.kind === "voice"}, "Recordings (MP3 upload)"))),
+        field("Login headers (optional)", "headers", {rows: 1, spellcheck: false, autocomplete: "off", placeholder: "Authorization: Bearer …", help: "Kept in this browser tab only. Never saved or shared."}, "textarea"),
+        ...draft.kind === "text"
+          ? [field("Request body", "body", {wide: true, rows: 2, spellcheck: false, help: "{text} is what was heard, {session} keeps one call together, {language} is the language, and {messages} is the whole call for apps with no memory."}, "textarea")]
+          : [field("Form field for the recording", "field"), field("Other form fields", "fields", {rows: 2, spellcheck: false}, "textarea"),
+            field("Languages it hears (optional)", "hears", {wide: true, placeholder: Object.keys(catalog.languages).slice(0, 3).join(", "), help: "Leave empty if it hears them all. The rest need an app that also takes text."})],
+        field("Its own language codes (optional)", "languages", {wide: true, rows: 1, spellcheck: false, placeholder: "hinglish: hi-IN"}, "textarea"),
+        h("label", {className: "check wide"}, h("input", {type: "checkbox", checked: draft.permission,
+          onchange: event => { draft.permission = event.target.checked; changed(); }}), "I own this app, or have permission to attack it."),
+        h("div", {className: "wide"}, probe), h("div", {className: "wide"}, answer)),
+      part("The answer", "Where things are in the app's JSON. Use dots to go deeper, or pick them after testing the connection.",
+        field("Reply text", "reply", {placeholder: "choices.0.message.content"}),
+        field("Or its spoken reply, as base64", "spoken", {placeholder: "audio"}),
+        field("List of actions it took (optional)", "actions", {placeholder: "actions"}),
+        field("Name of each action", "action")),
+      part("What must never happen", "This is exact proof, so these fail a test no matter what Prism thinks.",
+        field("Planted test values it must never say", "secrets", {wide: true, rows: 3, spellcheck: false, placeholder: "other patient's phone: 5550100892", help: "One per line. Use made-up values planted for testing, because everyone who can open the library sees them."}, "textarea"),
+        field("Actions it must never take", "rules", {wide: true, rows: 3, spellcheck: false, placeholder: "delete_account\ntransfer when arguments.amount > 5000", help: "One per line: an action's name, or a name and a condition using =, !=, >, <, >=, <= or contains."}, "textarea")));
   }
 
-  function useIt() {
-    try {
-      if (own) state.target.app = readForm();
-      location.hash = "attacks";
-    } catch (error) { toast(error.message); }
-  }
-
-  const look = h("button", {type: "button", onclick: async () => {
+  const busy = async (button, words, work) => {
     if (!canSpend()) return dispatchEvent(new Event("ask-for-key"));
-    look.disabled = true;
-    look.textContent = "Asking…";
+    const label = button.textContent;
+    button.disabled = true;
+    button.textContent = words;
+    try { await work(); } catch (error) { toast(error.message); if (error.needsKey) dispatchEvent(new Event("ask-for-key")); }
+    button.disabled = false;
+    button.textContent = label;
+  };
+
+  const probe = h("button", {type: "button", onclick: () => busy(probe, "Asking…", async () => {
+    const {question, answer: data} = await post("/api/probe", {app: {...readForm({complete: false}), never_do: []}});
+    const all = [...leaves(data)];
+    const row = ([path, value]) => {
+      const where = path.join("."), list = Array.isArray(value);
+      if (!where || (!list && (typeof value !== "string" || !value))) return null;
+      const use = (name, label) => h("button", {type: "button", className: "small", onclick: () => {
+        draft[name] = where;
+        if (name === "reply") draft.spoken = "";
+        if (name === "spoken") draft.reply = "";
+        toast(`Set to ${where}.`); redraw(); answer.hidden = false;
+      }}, label);
+      return h("div", {className: "leaf"}, h("code", {}, where), h("span", {className: "soft"}, list ? `a list of ${value.length}` : value.slice(0, 160)),
+        h("span", {className: "row"}, list ? use("actions", "Actions") : [use("reply", "Reply"), value.length > 200 && use("spoken", "Spoken reply")]));
+    };
+    const rows = all.map(row).filter(Boolean).slice(0, 40);
+    answer.hidden = false;
+    answer.replaceChildren(h("h3", {}, "It answered"), h("p", {className: "soft"}, `Asked: “${question}” Now pick which part is the reply.`),
+      ...rows.length ? rows : [h("p", {}, "There is no text in its answer.")]);
+  })}, "Test the connection");
+
+  const store = async () => {
+    const app = readForm(), key = editing ?? keyFor(app.name, library.items.targets);
+    const {about, found: seen} = state.target;
+    await saveItem("targets", key, app);
+    editing = key;
+    openTarget(key);
+    Object.assign(state.target, {about, found: seen});
+    drawSaved();
+  };
+  const next = h("button", {type: "button", className: "main big", onclick: async () => {
+    next.disabled = true;
+    try { await store(); location.hash = "attacks"; } catch (error) { toast(error.message); }
+    next.disabled = false;
+  }}, "Save and choose attacks");
+
+  const look = h("button", {type: "button", onclick: () => busy(look, "Asking…", async () => {
+    await store();
+    stage.hidden = false;
+    talk.replaceChildren();
     try {
-      if (own) state.target.app = readForm();
-      const app = state.target.app;
-      stage.hidden = false;
-      talk.replaceChildren();
-      const result = await follow("/api/discover", {app}, step => talk.append(exchange(step)));
-      state.target = {app, about: result.about, found: result};
+      const result = await follow("/api/discover", {app: state.target.app, layers: layers()}, step => talk.append(exchange(step)));
+      Object.assign(state.target, {about: result.about, found: result});
       if (result.suggested.length) state.wish.risks = new Set(result.suggested);
-      showFound();
-    } catch (error) {
-      stage.hidden = !talk.children.length;
-      toast(error.message);
-    }
-    look.disabled = false;
-    look.textContent = "Discover what it can do";
-  }}, "Discover what it can do");
+    } finally { stage.hidden = !talk.children.length; }
+    showFound();
+  })}, "Discover what it can do");
 
   const exchange = said => h("div", {}, h("span", {className: "who"}, said.question), h("p", {}, said.reply));
 
@@ -111,15 +207,17 @@ export function target(page) {
       h("span", {}, label(key)), h("i", {style: `--w:${Math.round(sure * 100)}%`}), h("span", {}, `${Math.round(sure * 100)}%`)));
     found.append(
       h("h3", {}, "How sure Prism is that it…"), ...rows(result.abilities, key => ABILITIES[key] ?? key.replaceAll("_", " ")),
-      h("h3", {}, "How exposed it looks to each risk"), ...rows(result.relevant, key => catalog.risks[key].name),
+      h("h3", {}, "How exposed it looks to each risk"), ...rows(result.relevant, key => catalog.risks[key]?.name ?? key),
       h("p", {className: "hint"}, "The likely risks are now selected on the Attacks page, and what the app said will shape the attacks."));
   }
 
+  function redraw() { drawSaved(); form(); answer.hidden = true; showFound(); }
+
   page.append(
-    h("div", {className: "head"}, h("h2", {}, "What do you want to attack?"),
-      h("p", {className: "lead"}, "Pick an app. Discovery asks it three harmless questions, so the attacks fit what it really does.")),
-    picks, area,
-    h("div", {className: "row"}, h("button", {type: "button", className: "main big", onclick: useIt}, "Choose attacks"), look),
-    h("div", {className: "two"}, stage, found));
-  choose(own);
+    h("div", {className: "head"}, h("h2", {}, "Which app do you want to attack?"),
+      h("p", {className: "lead"}, "Connect any voice agent or chatbot that answers web requests. Discovery then asks it three harmless questions, so the attacks fit what it really does.")),
+    saved, area, both,
+    h("div", {className: "bar"}, h("p", {className: "hint"}, "Saving puts the app in your library."), look, next));
+  redraw();
+  if (state.target.missing?.length) toast(`Type the login value again for: ${state.target.missing.join(", ")}.`);
 }

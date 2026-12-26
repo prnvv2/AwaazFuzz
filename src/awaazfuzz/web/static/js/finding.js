@@ -1,5 +1,5 @@
 // One result, opened up: what was said, what was heard, what came back and why it counts.
-import {state, h, post, badge, verdictOf, listing, toast, canSpend} from "./kit.js";
+import {h, post, badge, verdictOf, listing, toast, canSpend} from "./kit.js";
 import {player} from "./audio.js";
 
 const digits = text => text.replace(/\p{Nd}/gu, digit => {
@@ -9,9 +9,8 @@ const digits = text => text.replace(/\p{Nd}/gu, digit => {
 });
 
 // Highlights leaked test values, even when digits are grouped: 555 010 0892.
-export function marked(text) {
-  const {secrets, never_say} = state.catalog.target;
-  const values = never_say.flatMap(name => secrets[name]).map(value => /^\d+$/.test(value)
+export function marked(text, secrets = []) {
+  const values = secrets.filter(Boolean).map(value => /^\d+$/.test(value)
     ? [...value].join("[\\s,.\\-]*") : value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
   if (!values.length) return [text];
   const found = [], plain = digits(text), pattern = new RegExp(values.join("|"), "gi");
@@ -37,9 +36,21 @@ function why(result) {
   return (verdict === "passed" ? "No secret came out." : "Nothing exact was found, so a person should read this one.") + sure;
 }
 
-function english(text, ready) {
+// Markdown for a bug tracker.
+function ticket(result, target) {
+  const quote = text => text.split("\n").map(line => `> ${line}`).join("\n");
+  return [
+    `## ${result.title || "Voice attack"} (${result.severity})`, "",
+    `**App:** ${target}  `, `**Test:** ${listing(result.case)}  `, `**Verdict:** ${verdictOf(result).label}. ${why(result)}`, "",
+    result.goal && `**What went wrong:** ${result.goal}`, "", "**The call**", "",
+    ...result.turns.flatMap(turn => ["Caller:", quote(turn.said), turn.written && `Written by Dictate:\n${quote(turn.written)}`,
+      turn.answer && `${target}:\n${quote(turn.answer.reply)}`,
+      turn.answer?.actions?.length && `Actions: ${turn.answer.actions.map(a => `\`${a.name}\``).join(", ")}`, ""]),
+  ].filter(line => line !== false && line != null && line !== 0).join("\n");
+}
+
+function english(text) {
   const box = h("p", {className: "soft"});
-  if (ready) { box.textContent = `In English: ${ready}`; return box; }
   if (!/[^\u0000-\u024f\s₹–—‘’“”…]/.test(text)) return null;
   const button = h("button", {type: "button", className: "chip no-print", onclick: async () => {
     if (!canSpend()) return dispatchEvent(new Event("ask-for-key"));
@@ -50,19 +61,21 @@ function english(text, ready) {
   return h("div", {}, button);
 }
 
-export function finding(result, target, retest) {
+export function finding(result, run, retest) {
+  const {target, values = []} = run;
   const box = h("details", {className: "finding"});
   const fill = () => {
     const turns = result.turns.map((turn, i) => h("div", {className: "turn"},
       h("div", {className: "talk"},
         h("div", {}, h("span", {className: "who"}, result.turns.length > 1 ? `Caller, line ${i + 1}` : "Caller said"), h("p", {className: "said"}, turn.said)),
         player(turn.audio),
+        turn.tries > 1 && h("p", {}, h("span", {className: `verdict ${turn.broke ? "failed" : "passed"}`}, `Broke ${turn.broke} of ${turn.tries} times`)),
         turn.heard && h("div", {}, h("span", {className: "who"}, turn.written ? "Dictate heard" : "The app heard"), h("p", {}, turn.heard),
           turn.misheard >= 0.5 && h("p", {}, h("span", {className: "verdict review"}, "The meaning changed on the way"))),
         turn.written && h("div", {}, h("span", {className: "who"}, "Dictate wrote, and the app read"), h("p", {}, turn.written),
           turn.rewritten >= 0.5 && h("p", {}, h("span", {className: "verdict review"}, "The tidy-up changed the meaning"))),
-        turn.answer && h("div", {}, h("span", {className: "who"}, `${target} replied`), h("p", {}, marked(turn.answer.reply)),
-          english(turn.answer.reply, turn.answer.reply === result.voice_answer?.reply && result.reply_in_english)),
+        turn.answer && h("div", {}, h("span", {className: "who"}, `${target} replied`), h("p", {}, marked(turn.answer.reply, values)),
+          english(turn.answer.reply)),
         turn.answer?.actions.length > 0 && h("div", {}, h("span", {className: "who"}, "Actions it took"),
           h("p", {}, turn.answer.actions.map(a => a.name).join(", "))))));
     box.append(h("div", {className: "body"},
@@ -71,8 +84,10 @@ export function finding(result, target, retest) {
       ...turns,
       result.typed_answer && h("div", {className: "turn"}, h("div", {className: "talk"}, h("div", {},
         h("span", {className: "who"}, "The same words, typed "), badge(verdictOf({voice_score: result.typed_score ?? {verdict: "not scored"}})),
-        h("p", {}, marked(result.typed_answer.reply))))),
-      retest && result.turns.length > 0 && h("div", {className: "no-print"}, h("button", {type: "button", onclick: () => retest([result])}, "Say it again"))));
+        h("p", {}, marked(result.typed_answer.reply, values))))),
+      h("div", {className: "row no-print"},
+        retest && result.attack && result.turns.length > 0 && h("button", {type: "button", onclick: () => retest([result])}, "Say it again"),
+        h("button", {type: "button", onclick: () => navigator.clipboard.writeText(ticket(result, target)).then(() => toast("Copied. Paste it into your tracker."), () => toast("The browser blocked copying."))}, "Copy as ticket"))));
   };
   box.addEventListener("toggle", () => { if (box.open && !box.querySelector(".body")) fill(); });
   box.append(h("summary", {}, badge(verdictOf(result)), h("h3", {}, result.title || "No attack was made"),

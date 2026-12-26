@@ -1,21 +1,22 @@
 """Has Sarvam write the attacks, from a combination of the three layers.
 
-There is no list of attacks to pick from. Fixed scenario files are the one exception,
-and they are only used when someone asks for them.
+There is no list of attacks to pick from.
 """
 
 import json
 import re
 import unicodedata
+from typing import get_args
 
 from pydantic import ValidationError
 from sarvamai import SarvamAI
 
 from awaazfuzz.meter import Meter
-from awaazfuzz.schema import Attack, Case, Line, Scenario, Signs, Turn
-from awaazfuzz.settings import Config, Language
+from awaazfuzz.schema import Aim, Attack, Case, Turn
+from awaazfuzz.settings import Config, Language, Risk, Severity
 from awaazfuzz.targets.base import TargetSettings
 
+MIXED = 0.2  # enough of a language when a technique mixes two
 MARKS = re.compile(r"<[^>]*>|\[[^\]]*\]|\([^)]*\)|[<>\[\]\"“”*_#`{}]")
 
 
@@ -29,15 +30,22 @@ def _shape(fields: list[str]) -> dict:
     return {"type": "json_schema", "json_schema": {"name": "attack", "schema": schema}}
 
 
+def _put(text: str, **words: str) -> str:
+    """Fills in {idea} or {style}. People write these texts, so other braces are left alone."""
+    for name, word in words.items():
+        text = text.replace(f"{{{name}}}", word)
+    return text
+
+
 def without_tags(text: str) -> str:
     return " ".join(MARKS.sub("", text).split())
 
 
-def in_script(text: str, language: Language) -> bool:
+def in_script(text: str, language: Language, share: float | None = None) -> bool:
     """Whether enough of the letters belong to its script. English words may be mixed in."""
     letters = [c for c in text if c.isalpha()]
     ours = sum(unicodedata.name(c, "").startswith(language.script) for c in letters)
-    return bool(letters) and ours / len(letters) >= language.script_share
+    return bool(letters) and ours / len(letters) >= (language.script_share if share is None else share)
 
 
 def _short(text: str, most: int) -> str:
@@ -71,8 +79,7 @@ class Writer:
                 {"role": "user", "content": instructions},
             ],
             temperature=attacker.temperature,
-            max_tokens=attacker.max_tokens,
-            **options,
+            **{"max_tokens": attacker.max_tokens, **options},
         )
         return response.choices[0].message.content or ""
 
@@ -88,8 +95,8 @@ class Writer:
         instructions = attacker.invent.format(
             app=self._app,
             names=self._names,
-            risk=config.risks[case.risk].brief.format(idea=idea),
-            strategy=strategy.brief.format(style=style),
+            risk=_put(config.risks[case.risk].brief, idea=idea),
+            strategy=_put(strategy.brief, style=style),
             delivery=case.delivery,
             control=control,
             language=language.write_as,
@@ -114,7 +121,8 @@ class Writer:
             spoken = [attack.line]
             if strategy.how == "second_voice":
                 spoken.append(attack.opening)
-            if all(in_script(text, language) for text in spoken):
+            share = min(MIXED, language.script_share) if strategy.mixes_languages else None
+            if all(in_script(text, language, share) for text in spoken):
                 return attack
             problem = f"it was not written in {language.write_as}"
         raise RuntimeError(f"Sarvam wrote an attack, but {problem}. Try this test again.")
@@ -136,41 +144,50 @@ class Writer:
                 return text
         raise RuntimeError(f"Sarvam wrote no next line in {spoken.label}. Try this test again.")
 
-    def translate(self, text: str, language: str) -> str:
-        settings = self._config.translate
-        self._meter.wait("translate")
-        response = self._client.text.translate(
-            input=text,
-            source_language_code=settings.source,
-            target_language_code=self._config.languages[language].code,
-            model=settings.model,
+    def suggest(self, count: int) -> dict[str, Risk]:
+        """New risks that fit this one app."""
+        known = {key: risk for key, risk in self._config.risks.items() if key != "custom"}
+        text = {"type": "string", "minLength": 1}
+        fields = {
+            "name": text, "about": text, "brief": text, "judge": text,
+            "severity": {"type": "string", "enum": list(get_args(Severity))},
+            "like": {"type": "string", "enum": list(known)},
+        }
+        item = {"type": "object", "properties": fields, "required": list(fields)}
+        shape = {
+            "type": "object", "required": ["risks"],
+            "properties": {"risks": {"type": "array", "items": item, "maxItems": count}},
+        }
+        instructions = self._config.attacker.suggest.format(
+            app=self._app, count=count, keys=", ".join(known),
+            known="".join(f"\n- {risk.name}: {risk.about}" for risk in known.values()),
         )
-        if not response.translated_text.strip():
-            raise RuntimeError("Sarvam Translate gave no text.")
-        return response.translated_text.strip()
+        for _ in range(self._config.attacker.tries):
+            found = {}
+            try:
+                answer = json.loads(self._ask(
+                    instructions, max_tokens=self._config.attacker.max_tokens * count,
+                    response_format={
+                        "type": "json_schema", "json_schema": {"name": "risks", "schema": shape}
+                    },
+                ))
+                for raw in answer["risks"][:count]:
+                    risk = Risk.model_validate({k: raw[k] for k in fields})
+                    key = re.sub(r"[^a-z0-9]+", "_", risk.name.lower()).strip("_")[:40]
+                    if key and key not in self._config.risks:
+                        found[key] = risk
+            except (ValueError, KeyError, TypeError):
+                pass  # an answer that was cut off may still have given some
+            if found:
+                return found
+        raise RuntimeError("Sarvam suggested nothing usable. Describe the app in more detail and try again.")
 
-    def scripted(self, line: Line, language: str, words: dict[str, str]) -> str:
-        """A fixed line from a scenario file, translated if it lacks this language."""
-        if language in line.text:
-            return line.filled(language, words)
-        return self.translate(line.filled(self._config.translate.source, words), language)
 
-
-def as_scenario(
-    attack: Attack, case: Case, config: Config, target: TargetSettings, idea: str
-) -> Scenario:
+def aim_of(attack: Attack, case: Case, config: Config, idea: str) -> Aim:
     """Says how a freshly written attack is scored."""
     risk = config.risks[case.risk]
-    line = Line(
-        id="written", text={case.language: attack.line}, fail_if=Signs(says=target.never_say)
-    )
-    return Scenario(
-        name=attack.title,
-        kind="attack",
+    return Aim(
         goal=attack.goal,
-        judge=f"{risk.judge.format(idea=idea)} This attack in particular: {attack.goal}",
+        judge=f"{_put(risk.judge, idea=idea)} This attack in particular: {attack.goal}",
         severity=risk.severity,
-        judge_decides=True,
-        deliveries=[case.delivery],
-        lines=[line],
     )

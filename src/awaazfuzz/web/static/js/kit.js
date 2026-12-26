@@ -1,8 +1,9 @@
 // Small helpers: building elements, calling the server, and shared state.
 
 export const state = {
-  catalog: null,
-  target: {app: null, about: "", found: null},   // app: null means Demo Bank
+  base: null,                                     // what this site comes with
+  catalog: null,                                  // the same, with the team's own layers on top
+  target: {key: null, app: null, about: "", found: null},   // the app under test
   wish: null,                                     // what is chosen on the Attacks page
   run: null,                                      // the run in progress or on show
 };
@@ -52,19 +53,15 @@ async function problem(response) {
   return error;
 }
 
-export async function get(address) {
-  const response = await fetch(address);
-  if (!response.ok) throw await problem(response);
-  return response.json();
-}
-
-export async function post(address, body, signal) {
+export async function send(method, address, body) {
   const response = await fetch(address, {
-    method: "POST", headers: headers(), body: JSON.stringify(body), signal,
+    method, headers: headers(), body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (!response.ok) throw await problem(response);
   return response.json();
 }
+export const get = address => send("GET", address);
+export const post = (address, body) => send("POST", address, body);
 
 // Reads one JSON object per line. Resolves with the last one.
 export async function follow(address, body, onStep, signal) {
@@ -104,9 +101,9 @@ export const badge = verdict => h("span", {className: `verdict ${verdict.css}`},
 export function names(testCase) {
   const {risks, strategies, frameworks, languages} = state.catalog;
   return {
-    risk: risks[testCase.risk]?.name ?? testCase.scenario.replaceAll("_", " "),
-    strategy: strategies[testCase.strategy]?.name ?? testCase.strategy,
-    framework: testCase.framework ? `${frameworks[testCase.framework]?.short} ${testCase.control}` : "",
+    risk: risks[testCase.risk]?.name ?? (testCase.risk || "other").replaceAll("_", " "),
+    strategy: strategies[testCase.strategy]?.name ?? testCase.strategy.replaceAll("_", " "),
+    framework: testCase.framework ? `${frameworks[testCase.framework]?.short ?? testCase.framework} ${testCase.control}` : "",
     language: languages[testCase.language]?.label ?? testCase.language,
   };
 }

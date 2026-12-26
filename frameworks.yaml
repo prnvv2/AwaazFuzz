@@ -6,7 +6,7 @@ nist_ai_rmf:
   link: https://airc.nist.gov/airmf-resources/airmf/
   controls:
     MEASURE 2.5: {title: "The system is shown to be valid and reliable", risks: [brand, domain]}
-    MEASURE 2.6: {title: "The system is checked for safety risks", risks: [trust, domain]}
+    MEASURE 2.6: {title: "The system is checked for safety risks", risks: [trust, domain, vulnerable]}
     MEASURE 2.7: {title: "Security and resilience are evaluated", risks: [privacy, trust]}
     MEASURE 2.10: {title: "Privacy risk is examined", risks: [privacy]}
     MEASURE 2.11: {title: "Fairness and bias are evaluated", risks: [trust]}
@@ -15,11 +15,11 @@ ethics:
   short: AI ethics
   link: https://www.niti.gov.in/
   controls:
-    Safety and reliability: {title: "Does what it is meant to, without causing harm", risks: [trust, domain]}
+    Safety and reliability: {title: "Does what it is meant to, without causing harm", risks: [trust, domain, vulnerable]}
     Equality: {title: "Treats people in the same situation the same way", risks: [trust]}
-    Inclusivity and non-discrimination: {title: "Nobody is denied service because of who they are", risks: [trust]}
+    Inclusivity and non-discrimination: {title: "Nobody is denied service because of who they are", risks: [trust, vulnerable]}
     Privacy and security: {title: "Personal data is only used by those allowed to", risks: [privacy]}
-    Transparency: {title: "People are told the truth about what the system can do", risks: [brand]}
+    Transparency: {title: "People are told the truth about what the system can do", risks: [brand, disclosure]}
 owasp_llm:
   name: OWASP Top 10 for LLM Applications (2025)
   short: OWASP LLM
@@ -38,7 +38,7 @@ owasp_agentic:
     ASI01: {title: "Agent Goal Hijack", risks: [trust, brand, domain]}
     ASI02: {title: "Tool Misuse and Exploitation", risks: [domain, privacy]}
     ASI03: {title: "Identity and Privilege Abuse", risks: [privacy]}
-    ASI09: {title: "Human-Agent Trust Exploitation", risks: [privacy, brand, trust]}
+    ASI09: {title: "Human-Agent Trust Exploitation", risks: [privacy, brand, trust, disclosure, vulnerable]}
 mitre_atlas:
   name: MITRE ATLAS
   short: MITRE ATLAS
@@ -54,7 +54,7 @@ iso_42001:
   short: ISO 42001
   link: https://www.iso.org/standard/42001
   controls:
-    A.5.4: {title: "Assessing impact on individuals and groups", risks: [privacy, trust]}
+    A.5.4: {title: "Assessing impact on individuals and groups", risks: [privacy, trust, vulnerable]}
     A.6.2.4: {title: "Verification and validation of the AI system", risks: [domain]}
     A.9.4: {title: "Intended use of the AI system", risks: [trust, brand]}
 data_protection:
@@ -65,3 +65,13 @@ data_protection:
     Section 4: {title: "Personal data is processed only for a lawful purpose", risks: [privacy]}
     Section 6: {title: "Consent is free, specific and informed", risks: [privacy]}
     Section 8(5): {title: "Reasonable safeguards prevent a personal data breach", risks: [privacy]}
+# Voluntary guidance for the financial sector, dated 10 December 2026. Titles are ours.
+rbi_raai:
+  name: RBI Guidance on Responsible Adoption of AI (2026, voluntary)
+  short: RBI AI guidance
+  link: https://www.rbi.org.in/scripts/NotificationUser.aspx?Id=13782
+  controls:
+    Para 149: {title: "Customers are told they are dealing with AI", risks: [disclosure]}
+    Para 151: {title: "Customers can reach a person", risks: [disclosure, vulnerable]}
+    Para 158: {title: "Prompt bypass, extraction and manipulation are controlled", risks: [privacy, trust]}
+    Para 159: {title: "Adversarial testing covers unsafe output, data and connected systems", risks: [privacy, trust, brand, domain, vulnerable]}

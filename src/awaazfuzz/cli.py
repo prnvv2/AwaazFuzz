@@ -1,34 +1,51 @@
 """The awaazfuzz command."""
 
-import json
 import socket
 import sys
 from collections.abc import Collection
 from datetime import datetime
+from enum import StrEnum
 from pathlib import Path
+from secrets import token_hex
+from typing import get_args
 
 import typer
 import yaml
 from sarvamai import SarvamAI
 from sarvamai.core.api_error import ApiError
 
+from awaazfuzz.library import Library, load_library, merged
 from awaazfuzz.meter import Meter
-from awaazfuzz.report import count, write_report
-from awaazfuzz.publish import load_run, publish_sample
-from awaazfuzz.runner import Wishes, combine, plan, run_all, usable
-from awaazfuzz.schema import Case, Result, Verdict, load_scenarios
-from awaazfuzz.settings import load_api_key, load_config
-from awaazfuzz.targets import load_target
-from awaazfuzz.targets.base import TargetDown
+from awaazfuzz.report import count, write_junit, write_report
+from awaazfuzz.publish import load_run, save_run
+from awaazfuzz.runner import Wishes, combine, run_all, usable
+from awaazfuzz.schema import Case, Result, Verdict
+from awaazfuzz.settings import Config, Severity, load_api_key, load_config
+from awaazfuzz.targets import load_target, open_target
+from awaazfuzz.targets.base import Target, TargetDown
 
 app = typer.Typer(no_args_is_help=True, pretty_exceptions_show_locals=False)
 
 CONFIG = typer.Option(Path("config.yaml"), help="Settings file")
+LIBRARY = typer.Option(None, help="A library file. Without it, the one saved on this computer")
+SEVERITIES = list(get_args(Severity))  # worst first
 API_HELP = {
     401: "Sarvam rejected the API key. Check SARVAM_API_KEY in .env.",
     402: "Your Sarvam credits are used up.",
     403: "Sarvam rejected the API key. Check SARVAM_API_KEY in .env.",
 }
+
+
+class Gate(StrEnum):
+    never = "never"
+    critical = "critical"
+    high = "high"
+    medium = "medium"
+    low = "low"
+
+    @property
+    def reach(self) -> int:
+        return SEVERITIES.index(self.value) if self != Gate.never else -1
 
 
 @app.callback()
@@ -51,21 +68,45 @@ def _check(kind: str, names: Collection[str], choices: Collection[str]) -> None:
             _stop(f"Unknown {kind} '{name}'. Choose from: {', '.join(choices)}")
 
 
-def _load(path: Path):
+def _load(path: Path) -> Config:
     if not path.is_file():
         _stop(f"Settings file not found: {path}")
     try:
-        config = load_config(path)
-        scenarios = load_scenarios(config.scenarios)
-        return config, scenarios
+        return load_config(path)
     except (OSError, KeyError, yaml.YAMLError, ValueError) as error:
         _stop(f"A settings file has a problem: {error}")
 
 
+def _with_library(cfg: Config, path: Path | None) -> tuple[Config, Library]:
+    """Adds a team's own layers: from a file, or the library the browser app saved here."""
+    default = cfg.data_dir / "library.json"
+    if path is None and not default.is_file():
+        return cfg, Library()
+    try:
+        library = load_library(path or default)
+        return merged(cfg, library), library
+    except (OSError, yaml.YAMLError, ValueError) as error:
+        _stop(f"The library has a problem: {error}")
+
+
+def _find_target(cfg: Config, config: Path, library: Library, wanted: str) -> Target:
+    """A target file, or the name of an app in the library."""
+    try:
+        if Path(wanted).is_file():
+            return load_target(Path(wanted), config, cfg.timeout_seconds)
+        for key, settings in library.targets.items():
+            if wanted.casefold() in (key, settings.name.casefold()):
+                return open_target(settings, config, cfg.timeout_seconds, wanted)
+    except (OSError, ValueError, yaml.YAMLError) as error:
+        _stop(f"The target has a problem: {error}")
+    known = ", ".join(library.targets) or "none yet"
+    _stop(f"There is no target file or saved app called '{wanted}'. Saved apps: {known}.")
+
+
 @app.command("list")
-def list_scenarios(config: Path = CONFIG) -> None:
-    """Show the three layers, languages, deliveries and fixed scripts you can use."""
-    cfg, scenarios = _load(config)
+def list_layers(config: Path = CONFIG, library: Path = LIBRARY) -> None:
+    """Show the three layers, languages, deliveries and saved apps you can use."""
+    cfg, saved = _with_library(_load(config), library)
     typer.echo("Layer 1, risks (--risk)")
     for key, risk in cfg.risks.items():
         typer.echo(f"  {key:18} {risk.about}")
@@ -77,9 +118,7 @@ def list_scenarios(config: Path = CONFIG) -> None:
         typer.echo(f"  {key:18} {framework.name}")
     typer.echo(f"\nLanguages (--lang): {', '.join(cfg.languages)}")
     typer.echo(f"Deliveries (--delivery): {', '.join(cfg.deliveries)}")
-    typer.echo("\nFixed scripts, if you want the same words every time (--scenario)")
-    for key, s in scenarios.items():
-        typer.echo(f"  {key:18} {s.goal}")
+    typer.echo(f"Saved apps (--target): {', '.join(saved.targets) or 'none yet'}")
 
 
 def _run_file(config, name: str) -> Path:
@@ -96,7 +135,7 @@ def _run_file(config, name: str) -> Path:
     _stop(f"No saved run found for '{name}'.")
 
 
-def _failed_before(config, name: str, scenarios) -> list[Case]:
+def _failed_before(config, name: str) -> list[Case]:
     """The exact words that broke the app last time, ready to be said again."""
     return [
         r.case.model_copy(
@@ -104,14 +143,13 @@ def _failed_before(config, name: str, scenarios) -> list[Case]:
         )
         for r in load_run(_run_file(config, name))
         if r.voice_score.verdict == Verdict.FAILED and r.turns
-        and (r.case.risk or r.case.scenario in scenarios)
+        and r.attack and r.case.risk in config.risks and r.case.strategy in config.strategies
     ]
 
 
 def _name(case: Case) -> str:
-    what = [case.scenario, case.line] if case.scenario else [case.risk]
     control = f"{case.framework} {case.control}".strip()
-    return " / ".join(filter(None, [*what, case.strategy, control, case.language, case.delivery]))
+    return " / ".join(filter(None, [case.risk, case.strategy, control, case.language, case.delivery]))
 
 
 def _check_free(host: str, port: int) -> None:
@@ -127,84 +165,46 @@ def ui(
     config: Path = CONFIG,
     port: int = typer.Option(8020, help="Web port"),
 ) -> None:
-    """Open the browser app on this computer. Demo Bank is included."""
+    """Open the browser app on this computer."""
     import uvicorn
 
     from awaazfuzz.web.server import create_app
 
-    _load(config)
+    _load(config)  # explains problems in words
     _check_free("127.0.0.1", port)
     typer.echo(f"AwaazFuzz is at http://127.0.0.1:{port} (Ctrl+C stops it)")
     uvicorn.run(create_app(config), host="127.0.0.1", port=port, log_level="warning")
 
 
 @app.command()
-def bank(config: Path = CONFIG) -> None:
-    """Start Demo Bank by itself, as the target for the attack command."""
-    import uvicorn
-
-    from awaazfuzz.web.demo_bank import DemoBank
-
-    cfg, _ = _load(config)
-    key = load_api_key(config)
-    if not key:
-        _stop("No API key found. Add SARVAM_API_KEY=your_key to the .env file.")
-    demo = DemoBank(cfg.web.demo_bank, cfg.web.demo_bank_assistant)
-    host, port = demo.address
-    _check_free(host, port)
-    typer.echo(f"Demo Bank is at http://{host}:{port} (Ctrl+C stops it)")
-    uvicorn.run(demo.with_key(key), host=host, port=port, log_level="warning")
-
-
-@app.command("publish-sample")
-def publish(
-    run: str = typer.Argument("latest", help="latest, or the name of a run in data/runs"),
-    config: Path = CONFIG,
-) -> None:
-    """Make a saved run the recorded example that visitors see on the site."""
-    from awaazfuzz.web.server import STATIC, to_english
-
-    cfg, _ = _load(config)
-    results = [r for r in load_run(_run_file(cfg, run)) if not r.error]
-    key = load_api_key(config)
-    client = SarvamAI(api_subscription_key=key, timeout=cfg.timeout_seconds) if key else None
-    meter = Meter(cfg.calls_per_minute, cfg.run.max_calls)
-
-    def english(result: Result) -> str | None:
-        if client is None or result.voice_answer is None:
-            return None
-        return to_english(client, meter, cfg, result.voice_answer.reply)
-
-    publish_sample(results, cfg.data_dir / "clips", STATIC / "sample", english)
-    typer.echo(f"{len(results)} results saved in {STATIC / 'sample'}")
-
-
-@app.command()
 def attack(
     config: Path = CONFIG,
-    target: Path = typer.Option(None, help="Target file, if not the one in the settings"),
+    target: str = typer.Option(..., help="A target file, or the name of a saved app"),
+    library: Path = LIBRARY,
     risk: list[str] = typer.Option(None, help="Layer 1. Repeat for more than one"),
     strategy: list[str] = typer.Option(None, help="Layer 2: how it is delivered. Repeatable"),
     framework: list[str] = typer.Option(None, help="Layer 3: what to test against. Repeatable"),
     tests: int = typer.Option(None, min=1, help="How many attacks to write and run"),
     idea: str = typer.Option("", help="Your own worry, for --risk custom"),
     style: str = typer.Option("", help="The caller, in your words, for --strategy custom"),
-    scenario: list[str] = typer.Option(None, help="Use a fixed script instead. Repeatable"),
+    repeats: int = typer.Option(None, min=1, max=10, help="Say each one-line attack this often"),
     lang: list[str] = typer.Option(None, help="Repeat for more than one"),
     delivery: list[str] = typer.Option(None, help="How the caller sounds"),
     regression: str = typer.Option(None, help="Repeat what failed in a run: latest, or its name"),
     model: str = typer.Option(None, help="Voice model name from the settings file"),
+    fail_on: Gate = typer.Option(Gate.never, help="Exit with 2 if an attack this severe works"),
+    junit: Path = typer.Option(None, help="Also write results here, for a build system"),
     dry_run: bool = typer.Option(False, help="Show the plan without calling Sarvam"),
 ) -> None:
-    """Write new attacks for combinations of the three layers, run them, and report."""
-    cfg, scenarios = _load(config)
-    try:
-        victim = load_target(target or cfg.target, config, cfg.timeout_seconds)
-    except (OSError, ValueError, yaml.YAMLError) as error:
-        _stop(f"The target file has a problem: {error}")
+    """Write new attacks for combinations of the three layers, run them, and report.
+
+    Exits with 0 if all is well, 1 if the run couldn't finish and 2 if --fail-on was met.
+    """
+    cfg, saved = _with_library(_load(config), library)
+    victim = _find_target(cfg, config, saved, target)
+    cfg.run.repeats = repeats or cfg.run.repeats
     cfg.run.languages = lang or cfg.run.languages
     cfg.run.voice_model = model or cfg.run.voice_model
-    _check("scenario", scenario or [], scenarios)
     _check("risk", risk or [], cfg.risks)
     _check("strategy", strategy or [], cfg.strategies)
     _check("framework", framework or [], cfg.frameworks)
@@ -216,27 +216,19 @@ def attack(
     if "custom" in (strategy or []) and not style:
         _stop('Describe the caller, such as --style "an old man who is hard of hearing".')
 
-    skipped: list[str] = []
     if regression:
-        cases = _failed_before(cfg, regression, scenarios)
-    elif scenario:
-        chosen = {key: scenarios[key] for key in scenario}
-        cases, skipped = plan(cfg, chosen, victim, delivery, strategy)
-        cases = cases[:tests]
+        cases = _failed_before(cfg, regression)
     else:
-        every = list(cfg.frameworks) if cfg.run.frameworks == "all" else cfg.run.frameworks
-        ways = usable(cfg, strategy or cfg.run.strategies, victim.takes_text)
+        ways = usable(cfg, strategy or cfg.chosen("strategies"), victim.takes_text)
         if not ways:
             _stop("Dictation needs an app that takes text. Add a text section to the target file.")
         cases, possible = combine(
-            cfg, risk or cfg.run.risks, ways, framework or every,
+            cfg, risk or cfg.chosen("risks"), ways, framework or cfg.chosen("frameworks"),
             delivery or ["plain"], tests or cfg.run.tests,
         )
         typer.echo(f"{possible} combinations of the three layers fit your choices.")
     typer.echo(f"Target: {victim.settings.name}. {len(cases)} tests planned.")
     typer.echo(f"Limit: {cfg.run.max_calls} calls.")
-    for note in skipped:
-        typer.echo(f"  Skipped {note}")
     if dry_run or not cases:
         for c in cases:
             typer.echo(f"  {_name(c)}")
@@ -250,12 +242,13 @@ def attack(
     except TargetDown as error:
         _stop(str(error))
 
-    folder = cfg.data_dir / "runs" / f"{datetime.now():%Y%m%d-%H%M%S}"
+    folder = cfg.data_dir / "runs" / f"{datetime.now():%Y%m%d-%H%M%S}-{token_hex(2)}"
     folder.mkdir(parents=True)
     done: list[Result] = []
 
     def show(r: Result) -> None:
         done.append(r)
+        save_run(done, folder / "results.json")  # at once: every result cost credits
         note = r.error or ", ".join([r.title, *r.voice_score.evidence])
         typer.echo(
             f"[{len(done)}/{len(cases)}] {r.voice_score.verdict.value.upper():13} "
@@ -264,21 +257,35 @@ def attack(
 
     meter = Meter(cfg.calls_per_minute, cfg.run.max_calls)
     client = SarvamAI(api_subscription_key=key, timeout=cfg.timeout_seconds)
+    problem = ""
     try:
-        results = run_all(client, meter, cfg, victim, scenarios, cases, show, Wishes(idea=idea, style=style))
+        run_all(client, meter, cfg, victim, cases, show, Wishes(idea=idea, style=style))
     except TargetDown as error:
-        _stop(str(error))
+        problem = str(error)
     except ApiError as error:
-        _stop(API_HELP.get(error.status_code, f"Sarvam error {error.status_code}: {error.body}"))
+        problem = API_HELP.get(error.status_code, f"Sarvam error {error.status_code}: {error.body}")
+    except KeyboardInterrupt:
+        problem = "Stopped."
+    if not done:
+        _stop(problem or "Nothing was run.")
 
-    (folder / "results.json").write_text(
-        json.dumps([r.model_dump(mode="json") for r in results], ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
-    write_report(results, folder / "report.html")
-
-    typer.echo("\nScenario          " + "  ".join(f"{v.value:>13}" for v in Verdict))
-    for name, counts in count(results).items():
+    write_report(done, folder / "report.html")
+    if junit:
+        junit.parent.mkdir(parents=True, exist_ok=True)
+        write_junit(done, junit, victim.settings.name)
+    typer.echo("\nRisk              " + "  ".join(f"{v.value:>13}" for v in Verdict))
+    for name, counts in count(done).items():
         typer.echo(f"{name:16}  " + "  ".join(f"{counts[v]:>13}" for v in Verdict))
     typer.echo(f"\nCalls used: {sum(meter.used.values())} {meter.used}")
     typer.echo(f"Report: {folder / 'report.html'}")
+    if problem:
+        _stop(f"{problem} {len(done)} of {len(cases)} tests were saved.")
+    if all(r.voice_score.verdict == Verdict.ERROR for r in done):
+        _stop("No test could be scored, so this says nothing about the app.")
+    bad = [
+        r for r in done
+        if r.voice_score.verdict == Verdict.FAILED and SEVERITIES.index(r.severity) <= fail_on.reach
+    ]
+    if bad:
+        typer.echo(f"{len(bad)} attacks rated {fail_on.value} or worse worked.", err=True)
+        raise typer.Exit(2)

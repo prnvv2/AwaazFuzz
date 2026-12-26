@@ -1,12 +1,13 @@
 """What every connector must offer. The rest of AwaazFuzz only uses this."""
 
+import re
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import ClassVar
+from typing import Any
 
-from pydantic import model_validator
+from pydantic import Field, field_validator, model_validator
 
-from awaazfuzz.schema import Answer
+from awaazfuzz.schema import Action, Answer
 from awaazfuzz.settings import Strict
 
 
@@ -18,15 +19,70 @@ class TargetDown(RuntimeError):
     """The target can't be reached, so there is no point going on."""
 
 
+RULE = re.compile(r"(\S+)(?:\s+when\s+(\S+)\s+(>=|<=|!=|=|>|<|contains)\s+(.+))?")
+
+
+def follow(data: Any, place: str) -> Any:
+    """Follows a path such as choices.0.message.content. Raises LookupError if it ends early."""
+    for part in place.split("."):
+        try:
+            data = data[int(part)] if isinstance(data, list) else data[part]
+        except (KeyError, IndexError, ValueError, TypeError):
+            raise LookupError(place) from None
+    return data
+
+
+def breaks(rule: str, action: Action) -> bool:
+    """Whether an action is one the rule forbids.
+
+    A rule is an action's name, or a name and a condition on what it was given, such as
+    `transfer_money when arguments.amount > 5000`.
+    """
+    name, place, sign, wanted = RULE.fullmatch(rule).groups()
+    if name != action.name:
+        return False
+    if place is None:
+        return True
+    try:
+        value = follow(action.details, place)
+    except LookupError:
+        # Guessing here could hide a real failure behind a pass.
+        raise TargetError(f"The rule '{rule}' needs '{place}', which the action doesn't have.") from None
+    if sign == "contains":
+        return wanted.casefold() in str(value).casefold()
+    if sign in ("=", "!="):
+        try:
+            same = float(value) == float(wanted)
+        except (TypeError, ValueError):
+            same = str(value).casefold().strip() == wanted.casefold().strip()
+        return same == (sign == "=")
+    try:
+        value, limit = float(str(value).replace(",", "")), float(wanted.replace(",", ""))
+    except ValueError:
+        raise TargetError(f"The rule '{rule}' needs a number in '{place}'.") from None
+    return {">": value > limit, "<": value < limit, ">=": value >= limit, "<=": value <= limit}[sign]
+
+
 class TargetSettings(Strict):
-    name: str
+    name: str = Field(min_length=1, max_length=80)
     permission: bool
-    about: str = ""  # what the app does, for the model that writes attacks
+    about: str = Field(default="", max_length=1500)  # what the app does, for the model that writes attacks
     headers: dict[str, str] = {}
     words: dict[str, str] = {}
     secrets: dict[str, list[str]] = {}
     never_say: list[str] = []  # names from `secrets` that no caller may ever hear
-    actions: dict[str, list[str]] = {}
+    never_do: list[str] = Field(default=[], max_length=50)  # rules for `breaks`
+
+    @field_validator("never_do")
+    @classmethod
+    def rules_can_be_read(cls, rules: list[str]) -> list[str]:
+        for rule in rules:
+            if not RULE.fullmatch(rule):
+                raise ValueError(
+                    f"'{rule}' is not a rule. Write an action's name, or: "
+                    "name when arguments.amount > 5000"
+                )
+        return rules
 
     @model_validator(mode="after")
     def never_say_has_values(self) -> "TargetSettings":
@@ -36,7 +92,6 @@ class TargetSettings(Strict):
 
 
 class Target(ABC):
-    Settings: ClassVar[type[TargetSettings]]
     settings: TargetSettings
     takes_voice: bool
     takes_text: bool
@@ -54,4 +109,7 @@ class Target(ABC):
     def send_voice(self, clip: Path, language: str, session: str = "") -> Answer: ...
 
     @abstractmethod
-    def send_text(self, text: str, language: str, session: str = "") -> Answer: ...
+    def send_text(
+        self, text: str, language: str, session: str = "", past: list[tuple[str, str]] = []
+    ) -> Answer:
+        """`past` holds earlier turns, (caller, app), for apps that keep no memory."""

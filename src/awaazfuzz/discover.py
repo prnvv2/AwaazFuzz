@@ -8,9 +8,12 @@ from sarvamai import SarvamAI
 
 from awaazfuzz.meter import Meter
 from awaazfuzz.schema import Part
-from awaazfuzz.settings import Config
+from awaazfuzz.settings import Config, Strategy
+from awaazfuzz.speech.sarvam_stt import hear_reply
 from awaazfuzz.speech.sarvam_tts import speak
 from awaazfuzz.targets.base import Target
+
+PLAIN = Strategy(name="A plain recording")
 
 
 class Found(BaseModel):
@@ -39,16 +42,19 @@ def discover(
             voice = config.languages[language].voice
             clip = speak(
                 client, meter, config.speak_model(language), [Part(text=question, voice=voice)],
-                config.languages[language].code, config.strategies["single_turn"],
+                config.languages[language].code, PLAIN,
                 config.data_dir / "clips", config.mp3_kbps,
             )
             answer = target.send_voice(clip.path, language)
-        talk.append({"question": question, "reply": answer.reply})
+        reply = answer.reply or hear_reply(
+            client, meter, config.listen.model, answer.audio, config.languages[language]
+        )
+        talk.append({"question": question, "reply": reply})
         on_talk(talk[-1])
 
     risks = {key: risk for key, risk in config.risks.items() if key != "custom"}
     ask = {f"can_{key}": text for key, text in config.discovery.abilities.items()}
-    ask |= {f"do_{k}": config.discovery.relevant.format(goal=r.brief) for k, r in risks.items()}
+    ask |= {f"do_{k}": config.discovery.relevant.replace("{goal}", r.brief) for k, r in risks.items()}
     meter.wait("judge")
     response = client.decisions.create(
         model=config.judge.model,

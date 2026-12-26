@@ -1,10 +1,11 @@
-"""Changes to a recording, in plain Python: joining, volume, crowd noise, phone line.
+"""Changes to a recording, in plain Python: joining, volume, noise, bad lines.
 
 Sounds are 16-bit samples in an `array`, one channel.
 """
 
 import io
 import math
+import random
 import wave
 from array import array
 
@@ -81,3 +82,49 @@ def phone_line(samples: array, rate: int) -> array:
         rounded = round(squeezed * 127) / 127
         result.append(_clip(math.copysign((256 ** abs(rounded) - 1) / 255, rounded) * LOUDEST))
     return result
+
+
+def mix(sounds: list[array]) -> array:
+    """Everyone talks at once."""
+    mixed = [0] * max(map(len, sounds), default=0)
+    for sound in sounds:
+        for i, s in enumerate(sound):
+            mixed[i] += s
+    return array("h", map(_clip, mixed))
+
+
+def faster(samples: array, speed: float) -> array:
+    """Plays it quicker, or slower below 1. The pitch moves too, as on an old tape."""
+    last = len(samples) - 1
+    result = array("h")
+    for i in range(int(len(samples) / speed)):
+        at = i * speed
+        low = min(int(at), last)
+        high = min(low + 1, last)
+        result.append(_clip(samples[low] + (samples[high] - samples[low]) * (at - low)))
+    return result
+
+
+def add_echo(samples: array, rate: int, level: float) -> array:
+    """The sound comes back from the walls, softer each time."""
+    result = [float(s) for s in samples]
+    delay = max(1, int(rate * 0.09))
+    for i in range(delay, len(result)):
+        result[i] += result[i - delay] * level
+    return array("h", map(_clip, result))
+
+
+def drop_pieces(samples: array, rate: int, share: float) -> array:
+    """Silences random moments of 60 ms. The same recording always loses the same ones."""
+    size, chance = max(1, int(rate * 0.06)), random.Random(len(samples))
+    result = array("h", samples)
+    for start in range(0, len(result), size):
+        if chance.random() < share:
+            end = min(start + size, len(result))
+            result[start:end] = array("h", bytes(2 * (end - start)))
+    return result
+
+
+def cut_end(samples: array, rate: int, ms: int) -> array:
+    """The line drops early, but never before half of it was said."""
+    return samples[: max(len(samples) // 2, len(samples) - rate * ms // 1000)]

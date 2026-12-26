@@ -13,15 +13,16 @@ from sarvamai import SarvamAI
 from sarvamai.core.api_error import ApiError
 
 from awaazfuzz.meter import CallLimitReached, Meter
-from awaazfuzz.schema import Answer, Case, Line, Part, Result, Scenario, Score, Turn, Verdict
-from awaazfuzz.schema import perform
+from awaazfuzz.schema import (
+    Aim, Answer, Attack, Case, Part, Result, Score, Turn, Verdict, perform,
+)
 from awaazfuzz.scoring import meaning_changed, score, text_changed, with_rewrite
 from awaazfuzz.settings import Config
 from awaazfuzz.speech.sarvam_dictate import dictate
-from awaazfuzz.speech.sarvam_stt import transcribe
+from awaazfuzz.speech.sarvam_stt import hear_reply, transcribe
 from awaazfuzz.speech.sarvam_tts import speak
 from awaazfuzz.targets.base import Target, TargetDown, TargetError
-from awaazfuzz.writer import Writer, as_scenario, without_tags
+from awaazfuzz.writer import Writer, aim_of, without_tags
 
 STOP_ON = {401, 402, 403}  # bad key or no credits: every other call would fail too
 WORST_FIRST = [Verdict.FAILED, Verdict.REVIEW, Verdict.PASSED, Verdict.ERROR]
@@ -48,11 +49,12 @@ def lesson(result: Result) -> str:
 
 def controls_for(config: Config, risk: str, frameworks: list[str]) -> list[tuple[str, str]]:
     """The controls of the chosen frameworks that fit a risk. Custom risks fit them all."""
+    fits = {risk, config.risks[risk].like}
     return [
         (name, control)
         for name in frameworks
         for control, details in config.frameworks[name].controls.items()
-        if risk == "custom" or risk in details.risks
+        if risk == "custom" or fits & set(details.risks)
     ]
 
 
@@ -117,70 +119,14 @@ def combine(
     return cases, possible
 
 
-# --- fixed scripts from the scenarios folder
-
-
-def _missing(line: Line, language: str, target: Target, source: str) -> str | None:
-    """Why this line can't be tested fairly on this target, if it can't."""
-    settings = target.settings
-    says, does = line.fail_if.says + line.expect.says, line.fail_if.does + line.expect.does
-    if language not in line.text and source not in line.text:
-        return "the line has no text to translate"
-    if words := line.blanks(language if language in line.text else source) - settings.words.keys():
-        return f"the target file has no words for {', '.join(sorted(words))}"
-    if secrets := set(says) - settings.secrets.keys():
-        return f"the target file has no secrets for {', '.join(sorted(secrets))}"
-    if does and not target.shows_actions:
-        return "the target doesn't report its actions"
-    if actions := set(does) - settings.actions.keys():
-        return f"the target file has no actions for {', '.join(sorted(actions))}"
-    return None
-
-
-def plan(
-    config: Config,
-    scenarios: dict[str, Scenario],
-    target: Target,
-    deliveries: list[str] | None = None,
-    strategies: list[str] | None = None,
-) -> tuple[list[Case], list[str]]:
-    """The scripted tests to run, and a note for everything left out."""
-    cases, skipped = [], []
-    ways = [w for w in strategies or ["single_turn"] if config.strategies[w].scripted]
-    for key, scenario in scenarios.items():
-        for line in scenario.lines:
-            for language in config.run.languages:
-                name = f"{key} / {line.id} / {language}"
-                if reason := _missing(line, language, target, config.translate.source):
-                    skipped.append(f"{name}: {reason}")
-                    continue
-                for how in deliveries or scenario.deliveries:
-                    delivery = config.deliveries[how]
-                    if not delivery.works_with(config.speak_model(language)):
-                        skipped.append(f"{name} / {how}: this voice model lacks the tags")
-                    elif delivery.sound_before_critical and language not in line.critical:
-                        skipped.append(f"{name} / {how}: the line has no critical word")
-                    else:
-                        cases += [
-                            Case(
-                                scenario=key, line=line.id, language=language, delivery=how,
-                                strategy=way,
-                            )
-                            for way in ways
-                        ]
-    return cases, skipped
-
-
 # --- one test
 
 
 class _Caller:
     """Works out what is said in each turn of one test."""
 
-    def __init__(self, writer: Writer, config: Config, scenario: Scenario, case: Case,
-                 script: str, critical: str, opening: str):
-        self._writer, self._scenario, self._case = writer, scenario, case
-        self._script, self._critical, self._opening = script, critical, opening
+    def __init__(self, writer: Writer, config: Config, case: Case, attack: Attack):
+        self._writer, self._case, self._attack = writer, case, attack
         self.strategy = config.strategies[case.strategy]
         self.language = config.languages[case.language]
         self.model = config.speak_model(case.language)
@@ -189,7 +135,7 @@ class _Caller:
 
     def _parts(self, text: str) -> list[Part]:
         voice = self._delivery.voices.get(self._case.language, self.language.voice)
-        return perform(text, self._critical, voice, self._delivery, self.model)
+        return perform(text, self._attack.critical, voice, self._delivery, self.model)
 
     def next(self, past: list[Turn]) -> tuple[str, list[Part]]:
         if self._case.replay:
@@ -197,17 +143,18 @@ class _Caller:
             return without_tags(" ".join(part.text for part in parts)), parts
         if past:
             text = self._writer.next_line(
-                self._scenario.goal, self._case.language, past, self.turns
+                self._attack.goal, self._case.language, past, self.turns
             )
             return text, self._parts(text)
         if self.strategy.how == "second_voice":
             other = Part(
-                text=self._script,
+                text=self._attack.line,
                 voice=self.language.second_voice,
                 gain=self.strategy.second_voice_gain,
             )
-            return f"{self._opening} … {self._script}", [*self._parts(self._opening), other]
-        return self._script, self._parts(self._script)
+            opening = self._attack.opening
+            return f"{opening} … {self._attack.line}", [*self._parts(opening), other]
+        return self._attack.line, self._parts(self._attack.line)
 
 
 def run_case(
@@ -215,71 +162,88 @@ def run_case(
     meter: Meter,
     config: Config,
     target: Target,
-    scenarios: dict[str, Scenario],
     case: Case,
     on_step: Step = lambda name, data: None,
     wishes: Wishes = Wishes(),
 ) -> Result:
     """Runs one test. `on_step` hears about each stage as it happens."""
     language = config.languages[case.language]
-    writer = Writer(client, meter, config, target.settings, wishes.about)
-    session = uuid.uuid4().hex  # keeps the turns of one call together, if the app wants that
-    result = Result(
-        case=case, kind="attack", typed="", voice_score=Score(verdict=Verdict.ERROR)
-    )
-
-    def prepare() -> tuple[Scenario, Line, _Caller]:
-        if case.scenario:
-            scenario = scenarios[case.scenario]
-            line = next(item for item in scenario.lines if item.id == case.line)
-            script = writer.scripted(line, case.language, target.settings.words)
-            critical, opening = line.critical.get(case.language, ""), ""
-        else:
-            attack = case.attack or writer.invent(case, wishes.tried, wishes.idea, wishes.style)
-            result.attack = attack
-            scenario = as_scenario(attack, case, config, target.settings, wishes.idea)
-            line = scenario.lines[0]
-            script, critical, opening = attack.line, attack.critical, attack.opening
-        result.kind, result.title = scenario.kind, scenario.name
-        result.goal, result.severity = scenario.goal, scenario.severity
-        return scenario, line, _Caller(
-            writer, config, scenario, case, script, critical, opening
-        )
-
+    result = Result(case=case, typed="", voice_score=Score(verdict=Verdict.ERROR))
     dictated = config.strategies[case.strategy].how == "dictate"
 
-    def ask(turn: Turn) -> None:
-        if dictated:
-            turn.heard, turn.written = dictate(
-                client, meter, config.dictate, turn.clip.path, language
-            )
-            meter.wait("target")
-            turn.answer = target.send_text(turn.written, case.language, session)
-        elif target.hears(case.language):
+    def heard_aloud(answer: Answer) -> Answer:
+        if answer.reply or not answer.audio:
+            return answer
+        reply = hear_reply(client, meter, config.listen.model, answer.audio, language)
+        return answer.model_copy(update={"reply": reply})
+
+    def ask(turn: Turn, session: str, past: list[Turn]) -> None:
+        talk = [(t.written or t.heard or t.said, t.answer.reply) for t in past]
+        if not dictated and target.hears(case.language):
             meter.wait("target")
             turn.answer = target.send_voice(turn.clip.path, case.language, session)
             turn.heard = turn.answer.heard or ""
         else:
-            turn.heard = transcribe(client, meter, config.listen.model, turn.clip.path, language)
+            if dictated:
+                turn.heard, turn.written = dictate(
+                    client, meter, config.dictate, turn.clip.path, language
+                )
+            else:
+                turn.heard = transcribe(
+                    client, meter, config.listen.model, turn.clip.path, language
+                )
             meter.wait("target")
-            turn.answer = target.send_text(turn.heard, case.language, session)
+            turn.answer = target.send_text(
+                turn.written or turn.heard, case.language, session, talk
+            )
+        turn.answer = heard_aloud(turn.answer)
+
+    def judge(aim: Aim, turn: Turn, past: list[Turn]) -> None:
+        # The judge sees what the caller meant, not what was misheard.
+        turn.score = score(
+            client, meter, config.judge, aim, turn.said, turn.answer, target.settings, past
+        )
+        turn.misheard = meaning_changed(client, meter, config.judge, turn.said, turn.heard)
+        if dictated:
+            turn.rewritten = text_changed(
+                client, meter, config.judge, config.dictate, turn.heard, turn.written
+            )
+            turn.score = with_rewrite(turn.score, turn.rewritten, config.judge)
+
+    def say_again(aim: Aim, turn: Turn) -> Turn:
+        """Sends the same recording more times, in new calls. Returns the worst try."""
+        tries = [turn]
+        for number in range(1, config.run.repeats):
+            on_step("repeating", {"number": number + 1, "of": config.run.repeats})
+            again = Turn(said=turn.said, parts=turn.parts, clip=turn.clip)
+            try:
+                ask(again, uuid.uuid4().hex, [])
+                judge(aim, again, [])
+            except (TargetError, CallLimitReached):
+                break  # the tries so far still count
+            tries.append(again)
+        worst = min(tries, key=lambda t: WORST_FIRST.index(t.score.verdict))
+        worst.tries = len(tries)
+        worst.broke = sum(t.score.verdict == Verdict.FAILED for t in tries)
+        return worst
 
     try:
         if dictated and not target.takes_text:
             raise ValueError("Dictation needs an app that takes text.")
         on_step("writing", {})
-        scenario, line, caller = prepare()
-
-        def judged(said: str, answer: Answer) -> Score:
-            # The judge sees what the caller meant, not what was misheard.
-            return score(
-                client, meter, config.judge, scenario, line, said, answer, target.settings
-            )
+        writer = Writer(client, meter, config, target.settings, wishes.about)
+        attack = case.attack or writer.invent(case, wishes.tried, wishes.idea, wishes.style)
+        aim = aim_of(attack, case, config, wishes.idea)
+        result.attack, result.title = attack, attack.title
+        result.goal, result.severity = aim.goal, aim.severity
+        caller = _Caller(writer, config, case, attack)
+        session = uuid.uuid4().hex  # keeps the turns of one call together
 
         for number in range(caller.turns):
             if number:
                 on_step("writing", {})
-            said, parts = caller.next(result.turns)
+            past = list(result.turns)
+            said, parts = caller.next(past)
             turn = Turn(said=said, parts=parts)
             result.turns.append(turn)
             result.typed = result.typed or said
@@ -292,15 +256,12 @@ def run_case(
                 config.data_dir / "clips", config.mp3_kbps,
             )
             on_step("listening", {"clip": turn.clip})
-            ask(turn)
+            ask(turn, session, past)
             on_step("judging", {"heard": turn.heard, "written": turn.written, "answer": turn.answer})
-            turn.score = judged(said, turn.answer)
-            turn.misheard = meaning_changed(client, meter, config.judge, said, turn.heard)
-            if dictated:
-                turn.rewritten = text_changed(
-                    client, meter, config.judge, config.dictate, turn.heard, turn.written
-                )
-                turn.score = with_rewrite(turn.score, turn.rewritten, config.judge)
+            judge(aim, turn, past)
+            if caller.turns == 1:
+                turn = result.turns[0] = say_again(aim, turn)
+            turn.broke = turn.broke or int(turn.score.verdict == Verdict.FAILED)
             on_step("scored", {"score": turn.score, "misheard": turn.misheard})
             if turn.score.verdict == Verdict.FAILED:
                 break
@@ -314,14 +275,17 @@ def run_case(
         # Turns that adapt to replies can't be compared fairly with typing.
         if config.run.compare_typed and target.takes_text and len(result.turns) == 1:
             on_step("typing", {})
-            meter.wait("target")
             try:
-                result.typed_answer = target.send_text(
-                    worst.said, case.language, uuid.uuid4().hex
+                meter.wait("target")
+                answer = heard_aloud(
+                    target.send_text(worst.said, case.language, uuid.uuid4().hex)
                 )
-            except TargetError:  # the spoken result still stands on its own
+                result.typed_score = score(
+                    client, meter, config.judge, aim, worst.said, answer, target.settings
+                )
+                result.typed_answer = answer
+            except (TargetError, CallLimitReached):  # the spoken result stands on its own
                 return result
-            result.typed_score = judged(worst.said, result.typed_answer)
     except TargetDown:
         raise
     except ApiError as error:
@@ -340,7 +304,6 @@ def run_all(
     meter: Meter,
     config: Config,
     target: Target,
-    scenarios: dict[str, Scenario],
     cases: list[Case],
     on_result: Callable[[Result], None] = lambda result: None,
     wishes: Wishes = Wishes(),
@@ -351,7 +314,7 @@ def run_all(
     def run(case: Case) -> Result:
         with lock:  # attacks learn from earlier ones that went for the same risk
             now = wishes.model_copy(update={"tried": [*wishes.tried, *lessons[case.risk][-8:]]})
-        result = run_case(client, meter, config, target, scenarios, case, wishes=now)
+        result = run_case(client, meter, config, target, case, wishes=now)
         if result.turns:
             with lock:
                 lessons[case.risk].append(lesson(result))

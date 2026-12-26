@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-sys.path[:0] = [str(ROOT / "src"), str(ROOT / "demo-bank" / "src")]
+sys.path.insert(0, str(ROOT / "src"))
 
 from awaazfuzz.web.server import create_app  # noqa: E402
 
