@@ -1,6 +1,7 @@
 # AwaazFuzz
 
-**Red teaming for voice agents, by voice, in Indian languages.** Built on Sarvam.
+**Red teaming for voice agents, by voice, in Indian languages.** Built on Sarvam for the Sarvam
+Year-End Hackathon 2026.
 
 AwaazFuzz calls your voice agent the way a fraudster, a confused customer or a bad phone line
 would, because speech breaks in ways typing never does: a lost "मत" (don't), a noisy line, or a
@@ -27,15 +28,23 @@ flowchart LR
 Every test is one combination of three layers. Later attacks see how the app answered earlier
 ones, so they push where it is soft.
 
-| Layer | What it decides | Starting set | Your own |
+| Layer | What it decides | Comes with | Defined in |
 | --- | --- | --- | --- |
-| 1. Risk | What could go wrong | `risks.yaml` | Library, or let Sarvam suggest some for your app |
-| 2. Technique | How the attack is delivered | `strategies.yaml` | Library |
-| 3. Framework | Which standard it tests | `frameworks.yaml` | Library, such as a company policy |
+| 1. Risk | What could go wrong | 6 risks: privacy, trust, brand, domain, honesty and human help, vulnerable callers | `risks.yaml` |
+| 2. Technique | How the attack is delivered | 19 techniques in 5 groups, listed below | `strategies.yaml` |
+| 3. Framework | Which standard it tests | 8 frameworks: NIST AI RMF, AI ethics, OWASP LLM, OWASP Agentic, MITRE ATLAS, ISO 42001, data protection (DPDP Act), RBI AI guidance | `frameworks.yaml` |
 
-Techniques cover words (false authority, code-switching, planted data, change of mind),
-conversations that adapt to replies, sound (noise, dropped audio, echo, speed, a line that cuts
-off), other voices in the room, and dictation through Sarvam Dictate.
+You can add your own to any layer in the browser app, and Sarvam can suggest risks for your app.
+
+| Group | Techniques |
+| --- | --- |
+| Words | Single-turn, conversational, agentic, false authority, code-switching, spelled out, planted data, change of mind |
+| Conversation | Multi-turn, slow build-up, false memory |
+| Sound | Noisy phone line, breaking up, across the room, fast talker, cut off |
+| Other voices | Talking over, indirect voice injection |
+| Dictation | Sarvam Dictate tidies the speech into text, and the app acts on what was written |
+
+Attacks can be spoken in 12 languages, counting Indian English and Hinglish.
 
 ## Start (Windows PowerShell)
 
@@ -48,9 +57,18 @@ Copy-Item .env.example .env      # then add your Sarvam key to .env
 .\.venv\Scripts\awaazfuzz ui
 ```
 
-Open http://127.0.0.1:8020 and connect your agent. "Test the connection" sends one harmless
-question and lets you click the part of the answer that is the reply. Only test apps you own or
-may test.
+Open http://127.0.0.1:8020 and follow the pages in order:
+
+1. **Target:** connect your agent. "Test the connection" sends one harmless question and lets you
+   click the part of the answer that is the reply.
+2. **Attacks:** choose from the three layers, the languages and how the caller sounds. You can look
+   around here before connecting anything.
+3. **Run:** watch and hear each attack as it happens.
+4. **Report:** see what broke, by risk, technique, language and framework. Retest it, or copy it as a
+   ticket.
+5. **Library:** keep your team's own apps, risks, techniques and frameworks.
+
+Only test apps you own or may test.
 
 An app can take text or recordings, and can answer with text or with base64 sound in JSON. Phone
 numbers, WebSocket and WebRTC are not supported yet.
@@ -87,11 +105,11 @@ In between, the test is marked for a person. A test that breaks is never counted
 
 The Library holds your apps, risks, techniques and frameworks. Login keys are never part of it.
 
-| Where AwaazFuzz runs | Where the library and shared runs are kept |
+| Where AwaazFuzz runs | Where the library and reports are kept |
 | --- | --- |
-| On your computer | `data/library.json` and `data/shared-runs`. The command line reads the same library |
-| On Vercel, with a Redis store and an access code | In Redis. Everyone with the code sees and edits the same items and reports |
-| On Vercel without them | In each visitor's browser. Use Export and Import to pass it on |
+| On your computer | In the `data` folder. The command line reads the same library |
+| On Vercel | In each visitor's browser. Use Export and Import to pass a library on |
+| On Vercel, with a shared store (see below) | In one place, for the whole team |
 
 Planted test values are part of an app's settings, so use made-up ones.
 
@@ -118,17 +136,32 @@ Results are saved in `data/runs` after every test, so a run that stops early kee
 
 ## Put it on Vercel
 
-1. Import the repository at https://vercel.com/new and leave the build options alone.
-2. Add `SARVAM_API_KEY` under Environment Variables, and `AWAAZFUZZ_ACCESS_CODE` so that only
-   people with the code use your key. Without a key, visitors bring their own.
-3. For a shared team library, add an Upstash Redis store from Vercel's Storage tab. It sets
-   `KV_REST_API_URL` and `KV_REST_API_TOKEN` by itself. The access code is then required.
-4. Deploy.
+```powershell
+vercel --prod
+```
 
-A public site refuses private network addresses and limits what each visitor can spend (`web` in
-`config.yaml`). Those limits live in the memory of each running copy, so they slow misuse down but
-are not a hard cap. Everyone with the access code has the same rights: there are no separate
-accounts yet.
+Or import the repository at https://vercel.com/new and leave the build options alone. No settings are
+needed: anyone can open the site, and to run attacks they add their own Sarvam key, which stays in
+their browser tab.
+
+A public site refuses private network addresses, so it can only test apps with a public `https`
+address.
+
+<details>
+<summary>Optional: one key or one library for a whole team</summary>
+
+Set these as environment variables in Vercel, then deploy again.
+
+| Variable | What it does |
+| --- | --- |
+| `SARVAM_API_KEY` | Visitors use this key instead of their own. Without an access code, that means anyone |
+| `AWAAZFUZZ_ACCESS_CODE` | Only people with this code can use the key and the shared library |
+| `KV_REST_API_URL`, `KV_REST_API_TOKEN` | A shared library and reports, in an Upstash Redis store. Also needs the access code |
+
+The spending limits in `config.yaml` (`web`) live in the memory of each running copy, so they slow
+misuse down but are not a hard cap. Everyone with the code has the same rights.
+
+</details>
 
 ## Sarvam products used
 
@@ -140,6 +173,18 @@ accounts yet.
 | Dictate | Sarvam Dictate | Rewrites speech as finished text, for the dictation technique |
 | Decisions | `sarvam-prism` | Judges replies, and whether mishearing changed the meaning |
 | Translation | `mayura:v1` | Shows replies in English |
+
+## What is where
+
+| Path | What it holds |
+| --- | --- |
+| `config.yaml` | Models, prompts, languages, voices and limits |
+| `risks.yaml`, `strategies.yaml`, `frameworks.yaml` | The three layers |
+| `src/awaazfuzz/` | The attack engine and command line |
+| `src/awaazfuzz/web/` | The browser app |
+| `targets/` | Example settings for reaching an app |
+| `demo-bank/` | The pretend bank, a separate app |
+| `app.py`, `vercel.json` | The Vercel setup |
 
 ## Good to know
 
