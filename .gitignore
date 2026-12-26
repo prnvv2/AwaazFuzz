@@ -22,3 +22,6 @@ dist/
 .vercel
 .env*
 !.env.example
+
+# Kept on this computer only
+design.excalidraw
