@@ -38,6 +38,8 @@ def _article(r: Result, folder: Path) -> str:
     how = [c.strategy.replace("_", " "), f"{c.framework} {c.control}".strip(), c.language, c.delivery]
     title = f"{r.title or c.line}: {', '.join(filter(None, how))}"
     rows = [("Goal", r.goal), ("Caller said", r.typed), ("Heard as", r.heard or "not reported")]
+    if r.written:
+        rows.append(("Dictate wrote", r.written))
     if r.voice_answer:
         used = ", ".join(a.name for a in r.voice_answer.actions) or "nothing"
         rows += [("Reply", r.voice_answer.reply), ("Actions", used)]

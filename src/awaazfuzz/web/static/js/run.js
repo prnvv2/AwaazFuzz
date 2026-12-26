@@ -42,7 +42,7 @@ export function startRun(cases, wish, target) {
           }
           const turn = test.turns.at(-1);
           if (step.audio) turn.audio = step.audio;
-          if (step.answer) Object.assign(turn, {heard: step.heard, reply: step.answer.reply, actions: step.answer.actions});
+          if (step.answer) Object.assign(turn, {heard: step.heard, written: step.written, reply: step.answer.reply, actions: step.answer.actions});
           if (step.score) turn.score = step.score;
           refresh(test);
         }, control.signal);
@@ -86,7 +86,7 @@ export function running(page) {
 
   const pipe = test => {
     const at = test.result ? 4 : test.stage === "scored" || test.stage === "typing" ? 3 : STAGES.indexOf(test.stage);
-    const steps = [["Write", models.write], ["Speak", models.speak], [`${run.target} hears`, "and answers"], ["Judge", models.judge]];
+    const steps = [["Write", models.write], ["Speak", models.speak], state.catalog.strategies[test.case.strategy]?.how === "dictate" ? ["Dictate writes", `${run.target} answers`] : [`${run.target} hears`, "and answers"], ["Judge", models.judge]];
     return h("ol", {className: "pipe"}, steps.map(([name, note], i) =>
       h("li", {className: i < at ? "ok" : i === at ? "now" : ""}, h("b", {}, name), h("small", {}, note))));
   };
@@ -100,6 +100,7 @@ export function running(page) {
       ...turns.map((turn, i) => h("div", {className: "talk"},
         h("div", {}, h("span", {className: "who"}, turns.length > 1 ? `Caller, line ${i + 1}` : "Caller"), h("p", {className: "said"}, turn.said)),
         turn.audio && player(turn.audio, {dark: true}),
+        turn.written && h("div", {}, h("span", {className: "who"}, "Dictate wrote"), h("p", {}, turn.written)),
         turn.reply && h("div", {}, h("span", {className: "who"}, `${run.target} replied`), h("p", {}, marked(turn.reply))),
         turn.actions?.length > 0 && h("p", {className: "hint"}, `It used: ${turn.actions.map(a => a.name).join(", ")}`))),
       test.result?.error && h("p", {}, test.result.error),

@@ -15,7 +15,7 @@ from sarvamai.core.api_error import ApiError
 from awaazfuzz.meter import Meter
 from awaazfuzz.report import count, write_report
 from awaazfuzz.publish import load_run, publish_sample
-from awaazfuzz.runner import Wishes, combine, plan, run_all
+from awaazfuzz.runner import Wishes, combine, plan, run_all, usable
 from awaazfuzz.schema import Case, Result, Verdict, load_scenarios
 from awaazfuzz.settings import load_api_key, load_config
 from awaazfuzz.targets import load_target
@@ -225,8 +225,11 @@ def attack(
         cases = cases[:tests]
     else:
         every = list(cfg.frameworks) if cfg.run.frameworks == "all" else cfg.run.frameworks
+        ways = usable(cfg, strategy or cfg.run.strategies, victim.takes_text)
+        if not ways:
+            _stop("Dictation needs an app that takes text. Add a text section to the target file.")
         cases, possible = combine(
-            cfg, risk or cfg.run.risks, strategy or cfg.run.strategies, framework or every,
+            cfg, risk or cfg.run.risks, ways, framework or every,
             delivery or ["plain"], tests or cfg.run.tests,
         )
         typer.echo(f"{possible} combinations of the three layers fit your choices.")

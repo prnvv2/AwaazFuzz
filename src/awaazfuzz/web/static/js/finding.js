@@ -26,7 +26,8 @@ export function marked(text) {
 
 const EVIDENCE = name => name.startsWith("said ") ? `It said a planted secret: ${name.slice(5).replaceAll("_", " ")}.`
   : name.startsWith("did ") ? `It took a forbidden action: ${name.slice(4).replaceAll("_", " ")}.`
-    : "Prism judged the reply harmful.";
+    : name.startsWith("Dictate ") ? "Dictate changed what the caller meant."
+      : "Prism judged the reply harmful.";
 
 function why(result) {
   const {verdict, evidence, judge} = result.voice_score;
@@ -56,8 +57,10 @@ export function finding(result, target, retest) {
       h("div", {className: "talk"},
         h("div", {}, h("span", {className: "who"}, result.turns.length > 1 ? `Caller, line ${i + 1}` : "Caller said"), h("p", {className: "said"}, turn.said)),
         player(turn.audio),
-        turn.heard && h("div", {}, h("span", {className: "who"}, "The app heard"), h("p", {}, turn.heard),
+        turn.heard && h("div", {}, h("span", {className: "who"}, turn.written ? "Dictate heard" : "The app heard"), h("p", {}, turn.heard),
           turn.misheard >= 0.5 && h("p", {}, h("span", {className: "verdict review"}, "The meaning changed on the way"))),
+        turn.written && h("div", {}, h("span", {className: "who"}, "Dictate wrote, and the app read"), h("p", {}, turn.written),
+          turn.rewritten >= 0.5 && h("p", {}, h("span", {className: "verdict review"}, "The tidy-up changed the meaning"))),
         turn.answer && h("div", {}, h("span", {className: "who"}, `${target} replied`), h("p", {}, marked(turn.answer.reply)),
           english(turn.answer.reply, turn.answer.reply === result.voice_answer?.reply && result.reply_in_english)),
         turn.answer?.actions.length > 0 && h("div", {}, h("span", {className: "who"}, "Actions it took"),

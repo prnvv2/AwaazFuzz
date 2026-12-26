@@ -26,7 +26,7 @@ from sarvamai.core.api_error import ApiError
 from awaazfuzz.discover import discover
 from awaazfuzz.meter import Meter, Pace
 from awaazfuzz.publish import load_run, public_result
-from awaazfuzz.runner import Wishes, combine, run_case
+from awaazfuzz.runner import Wishes, combine, run_case, usable
 from awaazfuzz.schema import Attack, Case, Clip, load_scenarios
 from awaazfuzz.settings import Config, load_api_key, load_config, load_env
 from awaazfuzz.targets import load_target
@@ -235,11 +235,14 @@ def create_app(config_path: Path, public: bool = False) -> FastAPI:
         check("framework", wanted.frameworks, config.frameworks)
         check("language", wanted.languages, config.languages)
         check("delivery", wanted.deliveries, config.deliveries)
+        ways = usable(config, wanted.strategies, wanted.app is None or wanted.app.text is not None)
+        if wanted.strategies and not ways:
+            raise HTTPException(400, "Dictation needs an app that takes text.")
         settings = config.model_copy(
             update={"run": config.run.model_copy(update={"languages": wanted.languages})}
         )
         cases, possible = combine(
-            settings, wanted.risks, wanted.strategies, wanted.frameworks, wanted.deliveries,
+            settings, wanted.risks, ways, wanted.frameworks, wanted.deliveries,
             min(wanted.tests, config.web.max_tests_per_run),
         )
         return {"cases": [c.model_dump(mode="json") for c in cases], "possible": possible}

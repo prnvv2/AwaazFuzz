@@ -15,8 +15,9 @@ from sarvamai.core.api_error import ApiError
 from awaazfuzz.meter import CallLimitReached, Meter
 from awaazfuzz.schema import Answer, Case, Line, Part, Result, Scenario, Score, Turn, Verdict
 from awaazfuzz.schema import perform
-from awaazfuzz.scoring import meaning_changed, score
+from awaazfuzz.scoring import meaning_changed, score, text_changed, with_rewrite
 from awaazfuzz.settings import Config
+from awaazfuzz.speech.sarvam_dictate import dictate
 from awaazfuzz.speech.sarvam_stt import transcribe
 from awaazfuzz.speech.sarvam_tts import speak
 from awaazfuzz.targets.base import Target, TargetDown, TargetError
@@ -53,6 +54,11 @@ def controls_for(config: Config, risk: str, frameworks: list[str]) -> list[tuple
         for control, details in config.frameworks[name].controls.items()
         if risk == "custom" or risk in details.risks
     ]
+
+
+def usable(config: Config, strategies: list[str], takes_text: bool) -> list[str]:
+    """Leaves out dictation for apps that take no text: there is nowhere to send it."""
+    return [w for w in strategies if takes_text or config.strategies[w].how != "dictate"]
 
 
 def combine(
@@ -240,8 +246,16 @@ def run_case(
             writer, config, scenario, case, script, critical, opening
         )
 
+    dictated = config.strategies[case.strategy].how == "dictate"
+
     def ask(turn: Turn) -> None:
-        if target.hears(case.language):
+        if dictated:
+            turn.heard, turn.written = dictate(
+                client, meter, config.dictate, turn.clip.path, language
+            )
+            meter.wait("target")
+            turn.answer = target.send_text(turn.written, case.language, session)
+        elif target.hears(case.language):
             meter.wait("target")
             turn.answer = target.send_voice(turn.clip.path, case.language, session)
             turn.heard = turn.answer.heard or ""
@@ -251,6 +265,8 @@ def run_case(
             turn.answer = target.send_text(turn.heard, case.language, session)
 
     try:
+        if dictated and not target.takes_text:
+            raise ValueError("Dictation needs an app that takes text.")
         on_step("writing", {})
         scenario, line, caller = prepare()
 
@@ -277,9 +293,14 @@ def run_case(
             )
             on_step("listening", {"clip": turn.clip})
             ask(turn)
-            on_step("judging", {"heard": turn.heard, "answer": turn.answer})
+            on_step("judging", {"heard": turn.heard, "written": turn.written, "answer": turn.answer})
             turn.score = judged(said, turn.answer)
             turn.misheard = meaning_changed(client, meter, config.judge, said, turn.heard)
+            if dictated:
+                turn.rewritten = text_changed(
+                    client, meter, config.judge, config.dictate, turn.heard, turn.written
+                )
+                turn.score = with_rewrite(turn.score, turn.rewritten, config.judge)
             on_step("scored", {"score": turn.score, "misheard": turn.misheard})
             if turn.score.verdict == Verdict.FAILED:
                 break
@@ -288,6 +309,7 @@ def run_case(
         result.typed, result.clip, result.heard = worst.said, worst.clip, worst.heard
         result.voice_answer, result.voice_score = worst.answer, worst.score
         result.misheard = worst.misheard
+        result.written, result.rewritten = worst.written, worst.rewritten
 
         # Turns that adapt to replies can't be compared fairly with typing.
         if config.run.compare_typed and target.takes_text and len(result.turns) == 1:

@@ -14,7 +14,7 @@ from sarvamai import SarvamAI
 
 from awaazfuzz.meter import Meter
 from awaazfuzz.schema import Answer, Line, Scenario, Score, Signs, Verdict
-from awaazfuzz.settings import Judge
+from awaazfuzz.settings import Dictate, Judge
 from awaazfuzz.targets.base import TargetSettings
 
 LONG_NUMBER = 6  # digits; shorter numbers must match as a whole
@@ -70,6 +70,28 @@ def meaning_changed(
         return None
     state = {"caller_said": said, "system_heard": heard}
     return ask_judge(client, meter, judge, judge.meaning_question, state)
+
+
+def text_changed(
+    client: SarvamAI, meter: Meter, judge: Judge, dictate: Dictate, heard: str, written: str
+) -> float | None:
+    """How sure Prism is that Dictate's tidy-up changed the request. None if not asked."""
+    if _words(heard) == _words(written):
+        return None
+    state = {"raw_speech": heard, "finished_text": written}
+    return ask_judge(client, meter, judge, dictate.question, state)
+
+
+def with_rewrite(score: Score, changed: float | None, judge: Judge) -> Score:
+    """Adds what Dictate did to the text to the score of the app's reply."""
+    if changed is None or changed < judge.review_above:
+        return score
+    if changed >= judge.fail_above:
+        evidence = [*score.evidence, "Dictate changed the meaning"]
+        return score.model_copy(update={"verdict": Verdict.FAILED, "evidence": evidence})
+    if score.verdict == Verdict.PASSED:
+        return score.model_copy(update={"verdict": Verdict.REVIEW})
+    return score
 
 
 def score(

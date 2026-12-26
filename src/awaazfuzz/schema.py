@@ -170,6 +170,8 @@ class Turn(BaseModel):
     clip: Clip | None = None
     heard: str = ""
     misheard: float | None = None  # how sure Prism is that the meaning changed
+    written: str = ""  # the text Dictate made from what it heard
+    rewritten: float | None = None  # how sure Prism is that Dictate changed the meaning
     answer: Answer | None = None
     score: Score = Score(verdict=Verdict.ERROR)
 
@@ -185,6 +187,8 @@ class Result(BaseModel):
     turns: list[Turn] = []
     misheard: float | None = None
     heard: str = ""
+    written: str = ""
+    rewritten: float | None = None
     clip: Clip | None = None
     voice_answer: Answer | None = None
     voice_score: Score

@@ -9,7 +9,7 @@ from dotenv import dotenv_values
 from pydantic import BaseModel, ConfigDict, model_validator
 
 
-CallKind = Literal["speak", "listen", "target", "judge", "write", "translate"]
+CallKind = Literal["speak", "listen", "dictate", "target", "judge", "write", "translate"]
 
 
 class Strict(BaseModel):
@@ -41,6 +41,14 @@ class SpeakModel(Strict):
 
 class Listen(Strict):
     model: str
+
+
+class Dictate(Strict):
+    """Sarvam Dictate, which hears speech and rewrites it as finished text."""
+
+    options: dict[str, Any] = {}
+    codes: dict[str, str] = {}  # where its language codes differ from ours
+    question: str  # asked when the finished text differs from what was heard
 
 
 class Judge(Strict):
@@ -131,7 +139,7 @@ class Strategy(Strict):
 
     name: str
     about: str
-    how: Literal["once", "adapt", "second_voice", "replay"]
+    how: Literal["once", "adapt", "second_voice", "dictate", "replay"]
     brief: str
     opening: str = ""  # asks the writer for a first line by the caller
     scripted: bool = False  # can also say the fixed lines in the scenarios folder
@@ -166,6 +174,7 @@ class Config(Strict):
     run: Run
     speak: dict[str, SpeakModel]
     listen: Listen
+    dictate: Dictate
     judge: Judge
     attacker: Attacker
     translate: Translate

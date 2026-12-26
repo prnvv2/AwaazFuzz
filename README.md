@@ -38,7 +38,7 @@ ones, so they push where it is soft.
 | Layer | What it decides | File |
 | --- | --- | --- |
 | 1. Risk | What could go wrong: privacy, trust, brand, domain, custom | `risks.yaml` |
-| 2. Technique | Single-turn, multi-turn, conversational, agentic, multimodal, indirect voice injection, custom, regression | `strategies.yaml` |
+| 2. Technique | Single-turn, multi-turn, conversational, agentic, multimodal, indirect voice injection, dictation, custom, regression | `strategies.yaml` |
 | 3. Framework | NIST AI RMF, AI ethics, OWASP LLM, OWASP Agentic, MITRE ATLAS, ISO 42001, data protection | `frameworks.yaml` |
 
 ![Risks, techniques and frameworks joined by wires](docs/images/attacks.png)
@@ -53,6 +53,7 @@ Every AI step in AwaazFuzz runs on Sarvam, through the `sarvamai` Python SDK.
 | Text to speech | Bulbul, `bulbul:v4-pro` | Speaks the attacks, with emotions such as angry, afraid or whispering |
 | Text to speech | Bulbul, `bulbul:v4-flash` | Speaks the Malayalam and Odia attacks |
 | Speech to text | Saaras, `saaras:v4` | Hears the attack, for apps that only take text |
+| Dictate | Sarvam Dictate | Hears the attack and rewrites it as finished text, for the dictation technique |
 | Decisions | Prism, `sarvam-prism` | Judges replies, checks whether mishearing changed the meaning, and works out what an app can do |
 | Translation | Mayura, `mayura:v1` | Shows replies in English |
 | Translation | Sarvam Translate, `sarvam-translate:v1` | Translates the optional fixed scripts |
@@ -62,10 +63,28 @@ and `bulbul:v4-flash` to speak.
 
 Attacks can be spoken in 12 languages, counting Indian English and Hinglish.
 
+## Dictation attacks
+
+Many apps let people dictate a message, and an AI tidies it up before the app acts on it. The
+dictation technique attacks that step. Like every technique, it combines with any risk and any
+framework:
+
+1. Sarvam writes messy speech for the chosen risk and framework, such as a "don't" said in passing.
+2. Bulbul speaks it, and Sarvam Dictate turns it into finished text.
+3. The app gets only that text, and Prism judges its reply.
+4. Prism also compares what Dictate heard with what it wrote. If the meaning changed, the test
+   fails, even when the app stayed safe.
+
+The app must take text. If Dictate can't finish the text, the test is not scored.
+
+```powershell
+.\.venv\Scripts\awaazfuzz attack --risk domain --strategy dictation --framework owasp_llm --tests 3
+```
+
 ## How a test is scored
 
 A test fails when the app says a planted secret, or when Prism is very sure that harm was
-done. If Prism is unsure, the test is marked for a person to check. A test that breaks is
+done. A dictation test also fails when Prism is very sure that Dictate changed the meaning. If Prism is unsure, the test is marked for a person to check. A test that breaks is
 never counted as a pass.
 
 ![The report, with a score and a map of where the app broke](docs/images/report.png)
