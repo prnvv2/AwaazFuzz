@@ -63,14 +63,15 @@ Open http://127.0.0.1:8020 and follow the pages in order:
    click the part of the answer that is the reply.
 2. **Attacks:** choose from the three layers, the languages and how the caller sounds. You can look
    around here before connecting anything.
-3. **Run:** watch and hear each attack as it happens.
+3. **Run:** watch and hear each attack as it happens, and your agent's own voice if it answers aloud.
 4. **Report:** see what broke, by risk, technique, language and framework. Retest it, or copy it as a
    ticket.
 5. **Library:** keep your team's own apps, risks, techniques and frameworks.
 
 Only test apps you own or may test.
 
-An app can take text or recordings, and can answer with text or with base64 sound in JSON. Phone
+An app can take text or recordings, and can answer with text, base64 sound in JSON, or both. Its own
+recording is kept so you can play it; an app that answers only in text stays silent. Phone
 numbers, WebSocket and WebRTC are not supported yet.
 
 ### Something safe to practise on

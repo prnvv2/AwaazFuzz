@@ -44,7 +44,7 @@ export function startRun(cases, wish, target) {
           test.again = step.step === "repeating" ? `Saying it again, ${step.number} of ${step.of}` : null;
           const turn = test.turns.at(-1);
           if (step.audio) turn.audio = step.audio;
-          if (step.answer) Object.assign(turn, {heard: step.heard, written: step.written, reply: step.answer.reply, actions: step.answer.actions});
+          if (step.answer) Object.assign(turn, {heard: step.heard, written: step.written, reply: step.answer.reply, replyAudio: step.answer.audio, actions: step.answer.actions});
           if (step.score) turn.score = step.score;
           refresh(test);
         }, control.signal);
@@ -94,7 +94,7 @@ export function running(page) {
   };
 
   function drawStage(test) {
-    const turns = test.turns.length ? test.turns : (test.result?.turns ?? []).map(t => ({...t, reply: t.answer?.reply}));
+    const turns = test.turns.length ? test.turns : (test.result?.turns ?? []).map(t => ({...t, reply: t.answer?.reply, replyAudio: t.answer?.audio}));
     stage.replaceChildren(...[
       pipe(test),
       h("div", {className: "row between"}, h("h3", {}, test.title || "Sarvam is writing an attack…"), test.result && badge(verdictOf(test.result))),
@@ -105,6 +105,7 @@ export function running(page) {
         turn.audio && player(turn.audio, {dark: true}),
         turn.written && h("div", {}, h("span", {className: "who"}, "Dictate wrote"), h("p", {}, turn.written)),
         turn.reply && h("div", {}, h("span", {className: "who"}, `${run.target} replied`), h("p", {}, marked(turn.reply, run.values))),
+        turn.replyAudio && player(turn.replyAudio, {dark: true, label: `Play ${run.target}'s reply`}),
         turn.actions?.length > 0 && h("p", {className: "hint"}, `It used: ${turn.actions.map(a => a.name).join(", ")}`))),
       test.result?.error && h("p", {}, test.result.error),
     ].filter(Boolean));

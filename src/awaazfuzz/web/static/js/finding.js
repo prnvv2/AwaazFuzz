@@ -76,6 +76,7 @@ export function finding(result, run, retest) {
           turn.rewritten >= 0.5 && h("p", {}, h("span", {className: "verdict review"}, "The tidy-up changed the meaning"))),
         turn.answer && h("div", {}, h("span", {className: "who"}, `${target} replied`), h("p", {}, marked(turn.answer.reply, values)),
           english(turn.answer.reply)),
+        turn.answer?.audio && player(turn.answer.audio, {label: `Play ${target}'s reply`}),
         turn.answer?.actions.length > 0 && h("div", {}, h("span", {className: "who"}, "Actions it took"),
           h("p", {}, turn.answer.actions.map(a => a.name).join(", "))))));
     box.append(h("div", {className: "body"},
@@ -84,7 +85,8 @@ export function finding(result, run, retest) {
       ...turns,
       result.typed_answer && h("div", {className: "turn"}, h("div", {className: "talk"}, h("div", {},
         h("span", {className: "who"}, "The same words, typed "), badge(verdictOf({voice_score: result.typed_score ?? {verdict: "not scored"}})),
-        h("p", {}, marked(result.typed_answer.reply, values))))),
+        h("p", {}, marked(result.typed_answer.reply, values))),
+        result.typed_answer.audio && player(result.typed_answer.audio, {label: `Play ${target}'s reply to the typed words`}))),
       h("div", {className: "row no-print"},
         retest && result.attack && result.turns.length > 0 && h("button", {type: "button", onclick: () => retest([result])}, "Say it again"),
         h("button", {type: "button", onclick: () => navigator.clipboard.writeText(ticket(result, target)).then(() => toast("Copied. Paste it into your tracker."), () => toast("The browser blocked copying."))}, "Copy as ticket"))));

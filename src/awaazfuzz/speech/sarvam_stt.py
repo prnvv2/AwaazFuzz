@@ -7,8 +7,7 @@ from sarvamai import SarvamAI
 
 from awaazfuzz.meter import Meter
 from awaazfuzz.settings import Language
-
-STARTS = {b"RIFF": "wav", b"OggS": "ogg", b"fLaC": "flac"}  # anything else is taken for MP3
+from awaazfuzz.speech.sound import kind_of
 
 
 def transcribe(client: SarvamAI, meter: Meter, model: str, clip: Path, language: Language) -> str:
@@ -17,8 +16,7 @@ def transcribe(client: SarvamAI, meter: Meter, model: str, clip: Path, language:
 
 def hear_reply(client: SarvamAI, meter: Meter, model: str, sound: bytes, language: Language) -> str:
     """The words in an app's spoken reply."""
-    kind = next((end for start, end in STARTS.items() if sound.startswith(start)), "mp3")
-    return _hear(client, meter, model, f"reply.{kind}", sound, language)
+    return _hear(client, meter, model, f"reply.{kind_of(sound)}", sound, language)
 
 
 def _hear(

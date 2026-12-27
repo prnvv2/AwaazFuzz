@@ -34,7 +34,7 @@ class TextRequest(Strict):
 
 class ReplyPlaces(Strict):
     text: str | None = None
-    audio: str | None = None  # base64 sound, for apps that only answer aloud
+    audio: str | None = None  # base64 sound; without `text`, Saaras writes down what it says
     heard: str | None = None
     actions: str | None = None
     action_name: str = "name"
@@ -82,6 +82,19 @@ def _fill(value: Any, words: dict[str, Any]) -> Any:
 
 def _text(body: bytes) -> str:
     return body.decode("utf-8", errors="replace")
+
+
+def _sound(data: Any, place: str) -> bytes:
+    value = _find(data, place)
+    try:
+        if not isinstance(value, str):
+            raise ValueError
+        sound = base64.b64decode(value.rsplit("base64,", 1)[-1], validate=True)
+    except ValueError:
+        raise TargetError(f"'{place}' in the answer is not base64 sound.") from None
+    if not sound:
+        raise TargetError("The target gave an empty recording.")
+    return sound
 
 
 def _find(data: Any, place: str) -> Any:
@@ -199,14 +212,12 @@ class HttpTarget(Target):
         audio = None
         if places.text and (not isinstance(reply, str) or not reply.strip()):
             raise TargetError("The target gave an empty reply.")
-        if not places.text:
+        if places.audio:
             try:
-                sound = str(_find(data, places.audio)).rsplit("base64,", 1)[-1]
-                audio = base64.b64decode(sound, validate=True)
-            except ValueError:
-                raise TargetError(f"'{places.audio}' in the answer is not base64 sound.") from None
-            if not audio:
-                raise TargetError("The target gave an empty recording.")
+                audio = _sound(data, places.audio)
+            except TargetError:
+                if not places.text:  # with words to judge, the sound is only an extra
+                    raise
         return Answer(
             reply=reply.strip(),
             audio=audio,

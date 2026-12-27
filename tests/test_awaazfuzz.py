@@ -13,9 +13,10 @@ import pytest
 
 from awaazfuzz.meter import CallLimitReached, Meter
 from awaazfuzz.library import Layers, Library, load_library, merged, without_keys
-from awaazfuzz.report import write_junit
+from awaazfuzz.publish import public_result
+from awaazfuzz.report import write_junit, write_report
 from awaazfuzz.runner import Wishes, combine, controls_for, run_all, usable
-from awaazfuzz.schema import Action, Attack, Case, Verdict
+from awaazfuzz.schema import Action, Attack, Case, Result, Verdict
 from awaazfuzz.scoring import says
 from awaazfuzz.settings import Config, Strategy, load_config, read_yaml
 from awaazfuzz.speech import sound as effects
@@ -281,6 +282,48 @@ def test_an_app_that_only_speaks_is_heard(config):
     result = written(config, target(answer, reply={"audio": "speech"}, never_do=[]))
     assert result.voice_answer.reply == "what Saaras heard"
     assert "audio" not in result.model_dump()["voice_answer"]
+
+
+def test_the_apps_own_recording_is_kept_as_it_came(config, tmp_path):
+    result = written(config, target({"speech": sound()}, reply={"audio": "speech"}, never_do=[]))
+    kept = result.voice_answer.recording
+    assert kept.suffix == ".wav" and kept.read_bytes() == base64.b64decode(sound())
+    assert Result.model_validate_json(result.model_dump_json()).voice_answer.recording == kept
+    write_report([result], tmp_path / "report.html")
+    assert f"clips/{kept.name}" in (tmp_path / "report.html").read_text(encoding="utf-8")
+
+
+def test_an_app_that_writes_and_speaks_is_kept_but_not_transcribed(config):
+    sarvam = FakeSarvam()
+    sarvam.speech_to_text = Fake(transcribe=lambda **_: pytest.fail("Saaras costs credits"))
+    app = target(reply("No") | {"speech": sound()}, reply=APP["reply"] | {"audio": "speech"})
+    answer = written(config, app, sarvam).voice_answer
+    assert answer.reply == "No" and answer.recording.is_file()
+
+
+@pytest.mark.parametrize("speech", [{}, {"speech": None}, {"speech": "not sound!"}, {"speech": ""}])
+def test_a_text_reply_stays_silent(config, speech):
+    sarvam = FakeSarvam()
+    app = target(reply("No") | speech, reply=APP["reply"] | {"audio": "speech"})
+    result = written(config, app, sarvam)
+    assert result.voice_score.verdict == Verdict.PASSED
+    assert result.voice_answer.recording is None
+    assert len(sarvam.spoken) == 1  # only the attack was spoken
+    assert public_result(result, str)["turns"][0]["answer"]["audio"] is None
+
+
+def test_a_missing_spoken_reply_is_not_scored(config):
+    result = written(config, target({"speech": None}, reply={"audio": "speech"}, never_do=[]))
+    assert result.voice_score.verdict == Verdict.ERROR and "base64" in result.error
+
+
+def test_the_page_gets_the_sound_but_no_paths(config):
+    app = target(reply("No") | {"speech": sound()}, reply=APP["reply"] | {"audio": "speech"})
+    shown = public_result(written(config, app), lambda path: f"/clips/{path.name}")
+    assert shown["turns"][0]["answer"]["audio"].startswith("/clips/reply_")
+    assert shown["typed_answer"]["audio"].startswith("/clips/reply_")
+    assert "recording" not in json.dumps(shown)
+    assert config.data_dir.name not in json.dumps(shown)
 
 
 # --- actions an app must not take

@@ -129,7 +129,7 @@ export function target(page) {
         h("div", {className: "wide"}, probe), h("div", {className: "wide"}, answer)),
       part("The answer", "Where things are in the app's JSON. Use dots to go deeper, or pick them after testing the connection.",
         field("Reply text", "reply", {placeholder: "choices.0.message.content"}),
-        field("Or its spoken reply, as base64", "spoken", {placeholder: "audio"}),
+        field("Its spoken reply, as base64", "spoken", {placeholder: "audio", help: "Kept so you can play it. If there is no reply text, Saaras writes down what it says."}),
         field("List of actions it took (optional)", "actions", {placeholder: "actions"}),
         field("Name of each action", "action")),
       part("What must never happen", "This is exact proof, so these fail a test no matter what Prism thinks.",

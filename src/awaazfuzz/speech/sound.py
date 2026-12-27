@@ -3,13 +3,32 @@
 Sounds are 16-bit samples in an `array`, one channel.
 """
 
+import hashlib
 import io
 import math
 import random
 import wave
 from array import array
+from pathlib import Path
 
 LOUDEST = 32767
+STARTS = {b"RIFF": "wav", b"OggS": "ogg", b"fLaC": "flac"}  # anything else is taken for MP3
+MEDIA_TYPES = {
+    "mp3": "audio/mpeg", "wav": "audio/wav", "ogg": "audio/ogg", "flac": "audio/flac",
+}
+
+
+def kind_of(sound: bytes) -> str:
+    return next((kind for start, kind in STARTS.items() if sound.startswith(start)), "mp3")
+
+
+def keep_reply(sound: bytes, folder: Path) -> Path:
+    """Saves what the app said, unchanged. The same sound is only kept once."""
+    path = folder / f"reply_{hashlib.sha256(sound).hexdigest()[:12]}.{kind_of(sound)}"
+    if not path.exists():
+        folder.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(sound)
+    return path
 
 
 def read_wav(data: bytes) -> tuple[array, int]:

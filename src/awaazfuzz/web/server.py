@@ -27,11 +27,12 @@ from sarvamai.core.api_error import ApiError
 from awaazfuzz.discover import PLAIN, discover
 from awaazfuzz.meter import Meter, Pace
 from awaazfuzz.library import KINDS, Key, Kind, Layers, merged, without_keys
-from awaazfuzz.publish import load_run, public_result
+from awaazfuzz.publish import load_run, public_answer, public_result
 from awaazfuzz.runner import Wishes, combine, run_case, usable
-from awaazfuzz.schema import Attack, Case, Clip, Part
+from awaazfuzz.schema import Answer, Attack, Case, Clip, Part
 from awaazfuzz.settings import Config, load_api_key, load_config, load_env
 from awaazfuzz.speech.sarvam_tts import speak
+from awaazfuzz.speech.sound import MEDIA_TYPES
 from awaazfuzz.targets.base import TargetDown, TargetError
 from awaazfuzz.targets.guard import Guard
 from awaazfuzz.targets.http import HttpSettings, HttpTarget
@@ -290,7 +291,9 @@ def create_app(config_path: Path, public: bool = False) -> FastAPI:
                     if not isinstance(v, Clip)
                 }
                 if isinstance(clip := data.get("clip"), Clip):
-                    shown["audio"] = as_data(clip)
+                    shown["audio"] = as_data(clip.path)
+                if isinstance(answer := data.get("answer"), Answer):
+                    shown["answer"] = public_answer(answer, as_data)
                 tell(name, shown)
 
             result = run_case(
@@ -388,13 +391,14 @@ def create_app(config_path: Path, public: bool = False) -> FastAPI:
             file = runs / name / "results.json"
             if not re.fullmatch(r"[\w-]+", name) or not file.is_file():
                 raise HTTPException(404, "There is no such run.")
-            return [public_result(r, lambda c: f"/api/clips/{c.path.name}") for r in load_run(file)]
+            return [public_result(r, lambda path: f"/api/clips/{path.name}") for r in load_run(file)]
 
         @app.get("/api/clips/{name}")
         def saved_clip(name: str) -> FileResponse:
-            if not re.fullmatch(r"\w+\.mp3", name) or not (clips / name).is_file():
+            kind = MEDIA_TYPES.get(name.rpartition(".")[2])
+            if not kind or not re.fullmatch(r"\w+\.\w+", name) or not (clips / name).is_file():
                 raise HTTPException(404, "There is no such clip.")
-            return FileResponse(clips / name, media_type="audio/mpeg")
+            return FileResponse(clips / name, media_type=kind)
 
     # --- what a team shares
 
@@ -462,8 +466,9 @@ def shorten(data: Any) -> Any:
     return data[:300] + "…" if isinstance(data, str) and len(data) > 300 else data
 
 
-def as_data(clip: Clip) -> str:
-    return "data:audio/mpeg;base64," + base64.b64encode(clip.path.read_bytes()).decode()
+def as_data(path: Path) -> str:
+    kind = MEDIA_TYPES[path.suffix.removeprefix(".")]
+    return f"data:{kind};base64," + base64.b64encode(path.read_bytes()).decode()
 
 
 def to_english(client: SarvamAI, meter: Meter, config: Config, text: str) -> str:

@@ -63,6 +63,7 @@ class Answer(BaseModel):
     heard: str | None = None  # what the target says it heard, if it tells us
     actions: list[Action] = []
     audio: bytes | None = Field(default=None, exclude=True, repr=False)  # if it answers aloud
+    recording: Path | None = None  # where that sound is kept, exactly as the app sent it
 
 
 class Clip(BaseModel):

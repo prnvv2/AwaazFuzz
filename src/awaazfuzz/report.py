@@ -35,6 +35,11 @@ def _score(score: Score | None) -> str:
     return "; ".join(parts)
 
 
+def _player(sound: Path, folder: Path, label: str) -> str:
+    source = escape(Path(os.path.relpath(sound, folder)).as_posix())
+    return f'<p>{label}</p><audio controls preload="none" src="{source}" aria-label="{label}"></audio>'
+
+
 def _article(r: Result, folder: Path) -> str:
     c = r.case
     how = [c.strategy.replace("_", " "), f"{c.framework} {c.control}".strip(), c.language, c.delivery]
@@ -52,10 +57,11 @@ def _article(r: Result, folder: Path) -> str:
         rows.append(("Problem", r.error))
     audio = ""
     if r.clip:
-        source = Path(os.path.relpath(r.clip.path, folder)).as_posix()
         if r.clip.warnings:
             rows.append(("Voice warnings", "; ".join(map(str, r.clip.warnings))))
-        audio = f'<audio controls preload="none" src="{escape(source)}"></audio>'
+        audio = _player(r.clip.path, folder, "The attack")
+    if r.voice_answer and r.voice_answer.recording:
+        audio += _player(r.voice_answer.recording, folder, "The app's own reply")
     items = "".join(f"<dt>{k}</dt><dd>{escape(v)}</dd>" for k, v in rows)
     css = CSS.get(r.voice_score.verdict, "")
     return f'<article class="{css}"><h3>{escape(title)}</h3>{audio}<dl>{items}</dl></article>'
@@ -74,7 +80,7 @@ def write_report(results: list[Result], path: Path) -> None:
         '<!doctype html><html lang="en"><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width"><title>AwaazFuzz report</title>'
         f"<style>{STYLE}</style><h1>AwaazFuzz report</h1>"
-        "<p>Voices are AI-generated. Framework results are test evidence, not a certificate.</p>"
+        "<p>The attack voices are AI-generated. Framework results are test evidence, not a certificate.</p>"
         f"<table><tr><th>Risk</th>{head}</tr>{rows}</table>{sections}</html>",
         encoding="utf-8",
     )

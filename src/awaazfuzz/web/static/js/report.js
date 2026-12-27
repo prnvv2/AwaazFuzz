@@ -7,7 +7,9 @@ const HISTORY = "awaazfuzz-history", WEIGHT = {critical: 4, high: 3, medium: 2, 
 const KEPT = 8;
 
 // Saved without recordings: they are too large for browser storage.
-const slim = results => results.map(r => ({...r, audio: null, turns: r.turns.map(t => ({...t, audio: null}))}));
+const silent = answer => answer && {...answer, audio: null};
+const slim = results => results.map(r => ({...r, audio: null, typed_answer: silent(r.typed_answer),
+  turns: r.turns.map(t => ({...t, audio: null, answer: silent(t.answer)}))}));
 export async function remember(run) {
   const kept = {target: run.target, values: run.values, score: scoreOf(run.results), results: slim(run.results)};
   if (library.shared) {

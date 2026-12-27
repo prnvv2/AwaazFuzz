@@ -94,6 +94,19 @@ def test_saved_runs_stay_on_your_own_computer(monkeypatch):
     assert local.get("/api/clips/..%2F..%2F.env").status_code == 404
 
 
+def test_saved_replies_can_be_played(monkeypatch, tmp_path):
+    real = server.load_config
+    monkeypatch.setattr(server, "load_config", lambda path: real(path).model_copy(update={"data_dir": tmp_path}))
+    (tmp_path / "clips").mkdir()
+    for name in ("reply_ab.wav", "reply_ab.json"):
+        (tmp_path / "clips" / name).write_bytes(b"RIFF")
+    web = site(monkeypatch, public=False)
+    answer = web.get("/api/clips/reply_ab.wav")
+    assert (answer.status_code, answer.headers["content-type"]) == (200, "audio/wav")
+    assert web.get("/api/clips/reply_ab.json").status_code == 404
+    assert server.as_data(tmp_path / "clips" / "reply_ab.wav").startswith("data:audio/wav;base64,")
+
+
 def test_dictation_is_offered(monkeypatch):
     """It once went missing from the site because its settings weren't deployed."""
     web = site(monkeypatch)

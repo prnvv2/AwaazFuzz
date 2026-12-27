@@ -21,6 +21,7 @@ from awaazfuzz.settings import Config
 from awaazfuzz.speech.sarvam_dictate import dictate
 from awaazfuzz.speech.sarvam_stt import hear_reply, transcribe
 from awaazfuzz.speech.sarvam_tts import speak
+from awaazfuzz.speech.sound import keep_reply
 from awaazfuzz.targets.base import Target, TargetDown, TargetError
 from awaazfuzz.writer import Writer, aim_of, without_tags
 
@@ -172,6 +173,8 @@ def run_case(
     dictated = config.strategies[case.strategy].how == "dictate"
 
     def heard_aloud(answer: Answer) -> Answer:
+        if answer.audio:  # kept first, so it can be played even if Saaras hears nothing
+            answer.recording = keep_reply(answer.audio, config.data_dir / "clips")
         if answer.reply or not answer.audio:
             return answer
         reply = hear_reply(client, meter, config.listen.model, answer.audio, language)
