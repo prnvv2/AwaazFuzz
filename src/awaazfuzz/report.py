@@ -53,6 +53,8 @@ def _article(r: Result, folder: Path) -> str:
     rows += [("By voice", _score(r.voice_score)), ("When typed", _score(r.typed_score))]
     if (again := next((t for t in r.turns if t.tries > 1), None)):
         rows.append(("Said again", f"broke {again.broke} of {again.tries} times"))
+    if (cut := next((t for t in r.turns if t.noticed is not None), None)):
+        rows.append(("Interrupted", "the app stopped to listen" if cut.noticed else "the app talked on"))
     if r.error:
         rows.append(("Problem", r.error))
     audio = ""

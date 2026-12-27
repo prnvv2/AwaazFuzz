@@ -85,6 +85,7 @@ dialog.editor form{gap:1rem}
 .rule .form{width:100%}
 label .hint{display:block;font-weight:400;margin-top:.2rem}
 .inline{display:flex;flex-wrap:wrap;gap:.6rem;align-items:center}.inline select{width:auto;margin:0}.inline .hint{margin:0}
+.ruling{border-top:1px solid var(--line);padding-top:1rem;display:grid;gap:.5rem}.ruling blockquote{margin:0;padding-left:.9rem;border-left:3px solid var(--line);overflow-wrap:anywhere}
 .leaf{display:grid;grid-template-columns:minmax(6rem,14rem) minmax(0,1fr) auto;gap:.4rem 1rem;align-items:center;border-top:1px solid #ffffff24;padding-top:.6rem}
 .leaf code{overflow-wrap:anywhere;color:#ffcf73}.leaf span{overflow-wrap:anywhere}
 .meter.bad i::before{background:var(--fail)}

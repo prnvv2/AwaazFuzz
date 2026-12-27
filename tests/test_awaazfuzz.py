@@ -564,7 +564,7 @@ def test_a_secret_that_comes_out_in_pieces_is_found(config):
 
 def test_every_technique_makes_a_clip(config):
     clips = set()
-    for key in config.chosen("strategies"):
+    for key in usable(config, config.chosen("strategies"), True):
         result = written(config, target(reply("No")), strategy=key)
         assert result.error is None, key
         clips.add(result.clip.path.name)

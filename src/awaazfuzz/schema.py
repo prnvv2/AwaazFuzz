@@ -125,6 +125,8 @@ class Turn(BaseModel):
     score: Score = Score(verdict=Verdict.ERROR)
     tries: int = 1  # how often the same recording was sent
     broke: int = 0  # how many of those tries failed
+    # Said while the app was still talking: whether it stopped to listen.
+    noticed: bool | None = None
 
 
 class Result(BaseModel):

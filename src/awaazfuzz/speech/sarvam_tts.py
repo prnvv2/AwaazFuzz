@@ -82,7 +82,9 @@ def speak(
     strategy: Strategy,
     folder: Path,
     mp3_kbps: int,
+    wav: bool = False,
 ) -> Clip:
+    """`wav` also keeps the clip uncompressed beside the MP3, for live calls."""
     for part in script:
         if len(part.text) > model.max_chars:
             raise ValueError(
@@ -111,7 +113,8 @@ def speak(
     voice = script[0].voice
     path = folder / f"{voice}_{digest}.mp3"
     details = path.with_suffix(".json")
-    if path.exists() and details.exists():
+    raw = path.with_suffix(".wav")
+    if path.exists() and details.exists() and (raw.exists() or not wav):
         # The folder may have moved since the clip was made.
         clip = Clip.model_validate_json(details.read_text(encoding="utf-8"))
         return clip.model_copy(update={"path": path})
@@ -133,6 +136,8 @@ def speak(
     folder.mkdir(parents=True, exist_ok=True)
     joined = _change(join_wavs(sounds, pause, gains, others), strategy)
     path.write_bytes(to_mp3(joined, mp3_kbps))
+    if wav:
+        raw.write_bytes(joined)
     # Written last: a clip without its details is treated as unfinished.
     details.write_text(clip.model_dump_json(indent=2), encoding="utf-8")
     return clip

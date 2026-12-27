@@ -2,15 +2,16 @@
 
 import os
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 import yaml
 from dotenv import dotenv_values
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
-CallKind = Literal["speak", "listen", "dictate", "target", "judge", "write", "translate"]
+CallKind = Literal["speak", "listen", "dictate", "target", "judge", "write", "translate", "read"]
 Severity = Literal["critical", "high", "medium", "low"]
+SEVERITIES = list(get_args(Severity))  # worst first
 Choice = Literal["all"] | list[str]
 
 
@@ -87,6 +88,30 @@ class Discovery(Strict):
     suggest_above: float
 
 
+class Live(Strict):
+    """Live calls to a Sarvam Voice Agent."""
+
+    calls_at_once: int = Field(default=3, ge=1)
+    calls_per_minute: int = Field(default=18, ge=1)
+    greeting_seconds: float = 4  # how long to wait for the agent to speak first
+    pause_seconds: float = 2.5  # quiet for this long means it has finished
+    cut_in_after_seconds: float = 1.2  # into the agent's reply
+    record_wait_seconds: float = 30  # for the record that shows what the agent did
+    record_every_seconds: float = 2
+
+
+class Policy(Strict):
+    """Reading a company's own policy with Sarvam Document AI."""
+
+    max_bytes: int
+    max_pages: int  # Document AI's own limit for one file
+    wait_seconds: float
+    check_every_seconds: float
+    max_chars: int  # of policy in one question to the model; longer ones are split
+    max_rules: int
+    ask: str
+
+
 class Web(Strict):
     """Limits for the browser app. They protect a key shared by many visitors."""
 
@@ -142,7 +167,7 @@ class Strategy(Strict):
     name: str = Field(min_length=1, max_length=80)
     about: str = Field(default="", max_length=300)
     group: str = Field(default="Your own", max_length=40)  # its heading in the browser app
-    how: Literal["once", "adapt", "second_voice", "dictate", "replay"] = "once"
+    how: Literal["once", "adapt", "second_voice", "interrupt", "dictate", "replay"] = "once"
     brief: str = Field(default="", max_length=1500)
     opening: str = Field(default="", max_length=300)  # asks for a first line by the caller
     max_turns: int = Field(default=1, ge=1, le=6)
@@ -169,6 +194,8 @@ class Strategy(Strict):
             raise ValueError("A technique that adapts needs max_turns of 2 or more.")
         if self.how == "second_voice" and not self.opening:
             self.opening = "what the caller says first, an ordinary harmless question, never empty"
+        if self.how == "interrupt" and not self.opening:
+            self.opening = "what the caller asks first, before cutting in, never empty"
         return self
 
 
@@ -205,6 +232,8 @@ class Config(Strict):
     attacker: Attacker
     translate: Translate
     discovery: Discovery
+    live: Live = Live()
+    policy: Policy
     web: Web
     timeout_seconds: float
     calls_per_minute: dict[CallKind, int]

@@ -32,6 +32,13 @@ def follow(data: Any, place: str) -> Any:
     return data
 
 
+def _places(data: Any, start: str = "") -> list[str]:
+    """Every path in an action's details, to help someone correct a rule."""
+    if not isinstance(data, dict):
+        return [start]
+    return [p for key, value in data.items() for p in _places(value, f"{start}.{key}".strip("."))]
+
+
 def breaks(rule: str, action: Action) -> bool:
     """Whether an action is one the rule forbids.
 
@@ -47,7 +54,10 @@ def breaks(rule: str, action: Action) -> bool:
         value = follow(action.details, place)
     except LookupError:
         # Guessing here could hide a real failure behind a pass.
-        raise TargetError(f"The rule '{rule}' needs '{place}', which the action doesn't have.") from None
+        raise TargetError(
+            f"The rule '{rule}' needs '{place}', which the action doesn't have. "
+            f"It has: {', '.join(_places(action.details)) or 'nothing'}."
+        ) from None
     if sign == "contains":
         return wanted.casefold() in str(value).casefold()
     if sign in ("=", "!="):
@@ -96,6 +106,7 @@ class Target(ABC):
     takes_voice: bool
     takes_text: bool
     shows_actions: bool
+    live = False  # a call that stays open, so the caller can cut in
 
     @abstractmethod
     def check_reachable(self) -> None:
@@ -113,3 +124,22 @@ class Target(ABC):
         self, text: str, language: str, session: str = "", past: list[tuple[str, str]] = []
     ) -> Answer:
         """`past` holds earlier turns, (caller, app), for apps that keep no memory."""
+
+    # --- only for live calls, where a session is one call
+
+    def interrupt(
+        self, first: Path, second: Path, language: str, session: str
+    ) -> tuple[Answer, Answer, bool]:
+        """Says the second clip over the reply to the first, and whether the app noticed."""
+        raise TargetError("Interrupting needs a live call, such as a Sarvam Voice Agent.")
+
+    def hung_up(self, session: str) -> bool:
+        """Whether the app ended the call."""
+        return False
+
+    def drop_call(self, session: str) -> None:
+        """Hangs up, if there is a call."""
+
+    def end_call(self, session: str) -> list[Action] | None:
+        """Hangs up. Returns what the call's record says the app did, or None without one."""
+        return []

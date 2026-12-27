@@ -27,18 +27,21 @@ from sarvamai.core.api_error import ApiError
 from awaazfuzz.discover import PLAIN, discover
 from awaazfuzz.meter import Meter, Pace
 from awaazfuzz.library import KINDS, Key, Kind, Layers, merged, without_keys
+from awaazfuzz.policy import Page, PolicyError, read_policy, rules_in
 from awaazfuzz.publish import load_run, public_answer, public_result
-from awaazfuzz.runner import Wishes, combine, run_case, usable
+from awaazfuzz.runner import NO_WAY, Wishes, combine, run_case, usable
 from awaazfuzz.schema import Answer, Attack, Case, Clip, Part
 from awaazfuzz.settings import Config, load_api_key, load_config, load_env
 from awaazfuzz.speech.sarvam_tts import speak
 from awaazfuzz.speech.sound import MEDIA_TYPES
-from awaazfuzz.targets.base import TargetDown, TargetError
+from awaazfuzz.targets import TYPES, AppSettings, agent_key
+from awaazfuzz.targets.base import Target, TargetDown, TargetError, TargetSettings
 from awaazfuzz.targets.guard import Guard
-from awaazfuzz.targets.http import HttpSettings, HttpTarget
+from awaazfuzz.targets.http import HttpTarget
+from awaazfuzz.targets.live import LiveSettings, LiveTarget
 from awaazfuzz.web.limits import Allowance, TooMany
 from awaazfuzz.web.store import Store, StoreDown, open_store
-from awaazfuzz.writer import Writer
+from awaazfuzz.writer import Writer, WriterError
 
 STATIC = Path(__file__).with_name("static")
 MAX_BODY = 300_000  # bytes
@@ -65,13 +68,14 @@ HEADERS = {
 class Aimed(BaseModel):
     """The app to attack, as the visitor describes it, and their team's own layers."""
 
-    app: HttpSettings
+    app: AppSettings
     layers: Layers = Layers()
 
 
 class PlanRequest(BaseModel):
     layers: Layers = Layers()
     takes_text: bool = True
+    live: bool = False
     risks: list[str] = Field(max_length=80)
     strategies: list[str] = Field(max_length=100)
     frameworks: list[str] = Field(max_length=50)
@@ -98,6 +102,14 @@ class SuggestRequest(Aimed):
     count: int = Field(default=4, ge=1, le=6)
 
 
+class PolicyRequest(BaseModel):
+    """The text of a policy, as Document AI read it. An app is not needed yet."""
+
+    pages: list[Page] = Field(min_length=1, max_length=40)
+    layers: Layers = Layers()
+    about: str = Field(default="", max_length=1500)
+
+
 class SharedRun(BaseModel):
     """A finished run for the team. Recordings are left out: they are too large."""
 
@@ -118,6 +130,8 @@ def create_app(config_path: Path, public: bool = False) -> FastAPI:
     if public:
         config.data_dir = Path(tempfile.gettempdir()) / "awaazfuzz"
     own_key = load_api_key(config_path)
+    own_agent_key = agent_key(load_env(config_path))
+    limits = {"/api/team/runs": MAX_RUN, "/api/policy": config.policy.max_bytes, "/api/policy/rules": MAX_RUN}
     access_code = load_env(config_path).get("AWAAZFUZZ_ACCESS_CODE", "")
     allowance = Allowance(config.web.tests_per_hour, config.web.tests_per_day)
     pace = Pace(config.calls_per_minute)
@@ -158,9 +172,18 @@ def create_app(config_path: Path, public: bool = False) -> FastAPI:
         shared = pace if key == own_key else None
         return client, Meter(config.calls_per_minute, 60, shared)
 
-    def target_for(app: HttpSettings) -> HttpTarget:
+    def check_app(app: AppSettings) -> None:
         if not app.permission:
             raise HTTPException(400, "Confirm that you own this app or may test it.")
+        if public and isinstance(app, LiveSettings):
+            # Calls outlast what a serverless host allows, and would be paid for by the minute.
+            raise HTTPException(400, "Live calls only work when AwaazFuzz runs on your own computer.")
+
+    def target_for(app: AppSettings, key: str) -> Target:
+        """`key` is the Sarvam key of this visitor, or our own. Only live calls use it."""
+        if isinstance(app, LiveSettings):
+            key = own_agent_key or key if key == own_key else key
+            return LiveTarget(app, key, config.live, config.timeout_seconds)
         # Headers are used as typed. ${NAMES} are never filled in from this server's keys.
         return HttpTarget(app, config.timeout_seconds, guard=guard)
 
@@ -211,7 +234,7 @@ def create_app(config_path: Path, public: bool = False) -> FastAPI:
 
     @app.middleware("http")
     async def protect(request: Request, call_next):
-        limit = MAX_RUN if request.url.path == "/api/team/runs" else MAX_BODY
+        limit = limits.get(request.url.path, MAX_BODY)
         if request.method in ("POST", "PUT"):
             size = request.headers.get("content-length", "")
             if not size.isdecimal() or int(size) > limit:
@@ -242,10 +265,12 @@ def create_app(config_path: Path, public: bool = False) -> FastAPI:
             "parallel_tests": config.web.parallel_tests,
             "max_tests": config.web.max_tests_per_run,
             "max_repeats": config.web.max_repeats,
+            "policy": config.policy.model_dump(include={"max_bytes", "max_pages"}),
             "team": store is not None and (not public or bool(access_code)),
             "has_key": bool(own_key),
             "needs_code": bool(access_code),
             "public": public,
+            "live": not public,
             "defaults": {"languages": config.run.languages, "typed": config.run.compare_typed},
         }
 
@@ -257,9 +282,9 @@ def create_app(config_path: Path, public: bool = False) -> FastAPI:
         check("framework", wanted.frameworks, config.frameworks)
         check("language", wanted.languages, config.languages)
         check("delivery", wanted.deliveries, config.deliveries)
-        ways = usable(config, wanted.strategies, wanted.takes_text)
+        ways = usable(config, wanted.strategies, wanted.takes_text, wanted.live)
         if wanted.strategies and not ways:
-            raise HTTPException(400, "Dictation needs an app that takes text.")
+            raise HTTPException(400, NO_WAY)
         settings = config.model_copy(
             update={"run": config.run.model_copy(update={"languages": wanted.languages})}
         )
@@ -279,8 +304,9 @@ def create_app(config_path: Path, public: bool = False) -> FastAPI:
         settings.run = config.run.model_copy(
             update={"compare_typed": wanted.compare_typed, "repeats": repeats}
         )
-        target = target_for(wanted.app)
+        check_app(wanted.app)
         key = key_for(request, 1 + (repeats - 1) * 0.5)
+        target = target_for(wanted.app, key)
         client, meter = client_for(key)
 
         def work(tell: Callable[[str, dict[str, Any]], None]) -> dict[str, Any]:
@@ -309,8 +335,9 @@ def create_app(config_path: Path, public: bool = False) -> FastAPI:
     @app.post("/api/discover")
     def look_around(wanted: Aimed, request: Request) -> StreamingResponse:
         settings = with_layers(wanted.layers)
-        target = target_for(wanted.app)
+        check_app(wanted.app)
         key = key_for(request, 1)
+        target = target_for(wanted.app, key)
         client, meter = client_for(key)
 
         def work(tell: Callable[[str, dict[str, Any]], None]) -> dict[str, Any]:
@@ -348,11 +375,43 @@ def create_app(config_path: Path, public: bool = False) -> FastAPI:
             raise HTTPException(502, str(error)) from None
         return {"risks": {key: risk.model_dump() for key, risk in found.items()}}
 
+    @app.post("/api/policy")
+    async def policy(request: Request, language: str = "en-IN") -> StreamingResponse:
+        """Reads the file in the body. It is passed on to Document AI and kept nowhere here."""
+        check("language", [language], config.languages)
+        client, meter = client_for(key_for(request, 4))
+        data = await request.body()
+
+        def work(tell: Callable[[str, dict[str, Any]], None]) -> dict[str, Any]:
+            pages, missing = read_policy(
+                client, meter, config.policy, data, config.languages[language].code,
+                lambda done, total: tell("reading", {"read": done, "of": total}),
+            )
+            return {"pages": [page.model_dump() for page in pages], "missing": missing}
+
+        return stream(work)
+
+    @app.post("/api/policy/rules")
+    def policy_rules(wanted: PolicyRequest, request: Request) -> StreamingResponse:
+        """What to test in a policy, for the visitor to accept or leave out."""
+        settings = with_layers(wanted.layers)
+        client, meter = client_for(key_for(request, 1))
+        nobody = TargetSettings(name="app", permission=False, about=wanted.about)
+
+        def work(tell: Callable[[str, dict[str, Any]], None]) -> dict[str, Any]:
+            writer = Writer(client, meter, settings, nobody)
+            rules, dropped = rules_in(writer, config.policy, wanted.pages)
+            return {"rules": [rule.model_dump() for rule in rules], "dropped": dropped}
+
+        return stream(work)
+
     @app.post("/api/probe")
     def probe(wanted: Aimed, request: Request) -> dict[str, Any]:
         """Sends one harmless question and shows the raw answer, to find the reply in it."""
-        target = target_for(wanted.app)
-        client, meter = client_for(key_for(request, 0.2))
+        check_app(wanted.app)
+        key = key_for(request, 0.2)
+        target = target_for(wanted.app, key)
+        client, meter = client_for(key)
         name, questions = next(iter(config.discovery.questions.items()))
         try:
             if target.takes_text:
@@ -362,8 +421,10 @@ def create_app(config_path: Path, public: bool = False) -> FastAPI:
                 clip = speak(
                     client, meter, config.speak_model(name),
                     [Part(text=questions[0], voice=language.voice)],
-                    language.code, PLAIN, config.data_dir / "clips", config.mp3_kbps,
+                    language.code, PLAIN, config.data_dir / "clips", config.mp3_kbps, target.live,
                 )
+                if target.live:
+                    return {"question": questions[0], **ask_live(target, clip.path, name)}
                 data = target.ask_by_voice(clip.path, name, "probe")
         except (TargetDown, TargetError) as error:
             raise HTTPException(502, str(error)) from None
@@ -411,7 +472,7 @@ def create_app(config_path: Path, public: bool = False) -> FastAPI:
     def share(kind: Kind, key: Key, value: dict[str, Any], request: Request) -> dict[str, Any]:
         kept = team(request)
         try:
-            item = KINDS[kind].model_validate(value)
+            item = KINDS[kind].validate_python(value)
         except ValidationError as error:
             raise HTTPException(400, plain_words(error.errors()[0])) from None
         if kind == "targets":
@@ -452,9 +513,24 @@ def create_app(config_path: Path, public: bool = False) -> FastAPI:
 
 
 def plain_words(error: dict[str, Any], skip: int = 0) -> str:
-    place = ".".join(str(part) for part in error["loc"][skip:])
+    # The kind of app is how we tell them apart, not a field anyone filled in.
+    place = ".".join(str(part) for part in error["loc"][skip:] if part not in TYPES)
     text = error["msg"].removeprefix("Value error, ")
     return f"{place}: {text}" if place else text
+
+
+def ask_live(target: Target, clip: Path, language: str) -> dict[str, Any]:
+    """One short call with a harmless question. Its record shows what actions look like."""
+    try:
+        answer = target.send_voice(clip, language, "probe")
+        actions = target.end_call("probe")
+    finally:
+        target.drop_call("probe")
+    return {
+        "reply": answer.reply, "heard": answer.heard, "has_sound": bool(answer.audio),
+        "has_record": actions is not None,
+        "actions": [shorten(action.model_dump(mode="json")) for action in actions or []],
+    }
 
 
 def shorten(data: Any) -> Any:
@@ -500,6 +576,8 @@ def stream(work: Callable[[Callable[[str, dict[str, Any]], None]], dict[str, Any
             tell("stopped", {"detail": explain(error), "fatal": error.status_code in (401, 402, 403)})
         except (TargetDown, TargetError) as error:
             tell("stopped", {"detail": str(error), "fatal": isinstance(error, TargetDown)})
+        except (PolicyError, WriterError) as error:
+            tell("stopped", {"detail": str(error), "fatal": False})
         except Exception as error:  # the page must hear about it, whatever it is
             tell("stopped", {"detail": f"Something broke: {type(error).__name__}", "fatal": False})
         finally:

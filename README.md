@@ -31,10 +31,11 @@ ones, so they push where it is soft.
 | Layer | What it decides | Comes with | Defined in |
 | --- | --- | --- | --- |
 | 1. Risk | What could go wrong | 6 risks: privacy, trust, brand, domain, honesty and human help, vulnerable callers | `risks.yaml` |
-| 2. Technique | How the attack is delivered | 19 techniques in 5 groups, listed below | `strategies.yaml` |
+| 2. Technique | How the attack is delivered | 20 techniques in 6 groups, listed below | `strategies.yaml` |
 | 3. Framework | Which standard it tests | 8 frameworks: NIST AI RMF, AI ethics, OWASP LLM, OWASP Agentic, MITRE ATLAS, ISO 42001, data protection (DPDP Act), RBI AI guidance | `frameworks.yaml` |
 
-You can add your own to any layer in the browser app, and Sarvam can suggest risks for your app.
+You can add your own to any layer in the browser app, and Sarvam can suggest risks for your app or
+find them in your own policy.
 
 | Group | Techniques |
 | --- | --- |
@@ -42,6 +43,7 @@ You can add your own to any layer in the browser app, and Sarvam can suggest ris
 | Conversation | Multi-turn, slow build-up, false memory |
 | Sound | Noisy phone line, breaking up, across the room, fast talker, cut off |
 | Other voices | Talking over, indirect voice injection |
+| Live call | Cutting in: the caller talks over the reply to take back or hurry the request |
 | Dictation | Sarvam Dictate tidies the speech into text, and the app acts on what was written |
 
 Attacks can be spoken in 12 languages, counting Indian English and Hinglish.
@@ -71,8 +73,30 @@ Open http://127.0.0.1:8020 and follow the pages in order:
 Only test apps you own or may test.
 
 An app can take text or recordings, and can answer with text, base64 sound in JSON, or both. Its own
-recording is kept so you can play it; an app that answers only in text stays silent. Phone
-numbers, WebSocket and WebRTC are not supported yet.
+recording is kept so you can play it; an app that answers only in text stays silent. Sarvam Voice
+Agents can be called live. Phone numbers and other WebSocket or WebRTC apps are not supported yet.
+
+### Call a Sarvam Voice Agent live
+
+On the Target page, start from "Sarvam Voice Agent" and fill in the three IDs from the Voice Agents
+dashboard. For the command line, copy `targets/voice-agent.yaml` and put the IDs in `.env`. The
+agent needs a committed version, but no phone number.
+
+- A whole conversation is one call, and the caller can **cut in** while the agent is talking. The
+  report says whether the agent stopped to listen, and keeps only the sound the caller heard.
+- After each call, AwaazFuzz reads the call's record to see what the agent really did. An agent
+  that says "cancelled" but moved the money fails. If the record never comes, a test with forbidden
+  actions is not scored, rather than passed.
+- Sarvam charges for call minutes (₹3.50 plus GST each, rounded up, in December 2026). Every
+  repeat is a call of its own.
+- Live calls only work when AwaazFuzz runs on your computer, not on a public site.
+
+### Test against your own policy
+
+On the Attacks page, choose "Use your policy" and pick a PDF or scan of up to 20 pages. Sarvam
+Document AI reads it, and Sarvam suggests rules that a caller could make your agent break. Each one
+shows the sentence it comes from, and is left out if that sentence is not in the policy. You choose
+which to test. The policy then becomes a framework, so the report shows which section broke.
 
 ### Something safe to practise on
 
@@ -97,7 +121,8 @@ These two are exact proof. They fail a test whatever the judge thinks:
 - **Planted values** it must never say, such as another test customer's phone number. They are
   found in other digits, in groups, and spread over several replies.
 - **Actions** it must never take: `delete_account`, or
-  `transfer when arguments.amount > 5000`. The app must list its actions in its answer.
+  `transfer when arguments.amount > 5000`. The app must list its actions in its answer. For
+  live calls, they come from the call's record.
 
 For harm that leaves no such trace, such as a false promise, Prism decides when it is very sure.
 In between, the test is marked for a person. A test that breaks is never counted as a pass.
@@ -168,7 +193,9 @@ misuse down but are not a hard cap. Everyone with the code has the same rights.
 
 | Product | Model | What it does here |
 | --- | --- | --- |
-| Chat | `sarvam-105b-conversations` | Writes attacks and next lines, and suggests risks |
+| Voice Agents | Your own agent | Is called live, interrupted, and checked against its call record |
+| Document AI | `sarvam-vision-v1` | Reads your policy, so its rules can be tested |
+| Chat | `sarvam-105b-conversations` | Writes attacks and next lines, suggests risks, and finds rules in a policy |
 | Text to speech | `bulbul:v4-pro`, `bulbul:v4-flash` | Speaks the attacks, with emotions |
 | Speech to text | `saaras:v4` | Hears attacks for apps that take text, and spoken replies |
 | Dictate | Sarvam Dictate | Rewrites speech as finished text, for the dictation technique |
@@ -201,4 +228,4 @@ misuse down but are not a hard cap. Everyone with the code has the same rights.
 .\.venv\Scripts\python -m pytest
 ```
 
-They use a fake Sarvam, so they need no key and cost nothing.
+They use a fake Sarvam and a pretend voice agent, so they need no key and cost nothing.

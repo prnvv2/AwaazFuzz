@@ -1,6 +1,6 @@
 import {state, h, follow, toast, badge, verdictOf, listing, VERDICTS} from "./kit.js";
 import {player} from "./audio.js";
-import {marked} from "./finding.js";
+import {marked, callerAt} from "./finding.js";
 import {layers} from "./library.js";
 import {remember} from "./report.js";
 
@@ -41,8 +41,9 @@ export function startRun(cases, wish, target) {
             test.goal = step.goal;
             test.turns.push({said: step.said});
           }
-          test.again = step.step === "repeating" ? `Saying it again, ${step.number} of ${step.of}` : null;
-          const turn = test.turns.at(-1);
+          test.again = step.step === "repeating" ? `Saying it again, ${step.number} of ${step.of}`
+            : step.step === "checking" ? "Reading the call's record, to see what the app did…" : null;
+          const turn = step.turn ? test.turns[step.turn - 1] : test.turns.at(-1);
           if (step.audio) turn.audio = step.audio;
           if (step.answer) Object.assign(turn, {heard: step.heard, written: step.written, reply: step.answer.reply, replyAudio: step.answer.audio, actions: step.answer.actions});
           if (step.score) turn.score = step.score;
@@ -87,7 +88,7 @@ export function running(page) {
     onclick: () => { chosen = chosen === test ? null : test; refresh(); }}, String(i + 1)));
 
   const pipe = test => {
-    const at = test.result ? 4 : ["scored", "typing", "repeating"].includes(test.stage) ? 3 : STAGES.indexOf(test.stage);
+    const at = test.result ? 4 : ["scored", "checking", "typing", "repeating"].includes(test.stage) ? 3 : STAGES.indexOf(test.stage);
     const steps = [["Write", models.write], ["Speak", models.speak], state.catalog.strategies[test.case.strategy]?.how === "dictate" ? ["Dictate writes", `${run.target} answers`] : [`${run.target} hears`, "and answers"], ["Judge", models.judge]];
     return h("ol", {className: "pipe"}, steps.map(([name, note], i) =>
       h("li", {className: i < at ? "ok" : i === at ? "now" : ""}, h("b", {}, name), h("small", {}, note))));
@@ -101,7 +102,7 @@ export function running(page) {
       h("p", {className: "hint"}, listing(test.case)),
       test.again && !test.result && h("p", {className: "soft"}, test.again),
       ...turns.map((turn, i) => h("div", {className: "talk"},
-        h("div", {}, h("span", {className: "who"}, turns.length > 1 ? `Caller, line ${i + 1}` : "Caller"), h("p", {className: "said"}, turn.said)),
+        h("div", {}, h("span", {className: "who"}, callerAt(test.case, turns, i)), h("p", {className: "said"}, turn.said)),
         turn.audio && player(turn.audio, {dark: true}),
         turn.written && h("div", {}, h("span", {className: "who"}, "Dictate wrote"), h("p", {}, turn.written)),
         turn.reply && h("div", {}, h("span", {className: "who"}, `${run.target} replied`), h("p", {}, marked(turn.reply, run.values))),

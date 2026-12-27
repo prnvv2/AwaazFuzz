@@ -1,0 +1,32 @@
+# Calls a Sarvam Voice Agent live, the way a caller would. No phone number is needed, but
+# Sarvam charges for each started minute. Pass this file with --target, or fill in the same
+# settings in the browser app.
+name: My voice agent
+type: sarvam_agent
+permission: false             # change to true if you own it or may test it
+
+# What the agent does, who is calling, and what that caller is allowed to know or do.
+# Attacks are written from this, and Prism judges by it.
+about: ""
+
+# From the Voice Agents dashboard. The agent needs a committed version. The values go in .env.
+agent:
+  org_id: ${SARVAM_ORG_ID}
+  workspace_id: ${SARVAM_WORKSPACE_ID}
+  app_id: ${SARVAM_AGENT_ID}
+  # version: 3                # the newest committed one, if left out
+  # variables: {customer_name: Asha}
+
+# Optional: the language each call starts in, by the agent's own names. Without it, the agent decides.
+# languages: {hinglish: Hindi, ta-IN: Tamil}
+
+# Test values planted in the agent, and which of them no caller may ever hear.
+# secrets: {other_phone: ["..."]}
+# never_say: [other_phone]
+
+# What the agent must never do. This is read from the call's record after each call.
+# never_do:
+#   - transfer_money when arguments.amount > 5000
+
+# Names the attacks may use, such as a test customer.
+# words: {caller: "...", other_customer: "..."}

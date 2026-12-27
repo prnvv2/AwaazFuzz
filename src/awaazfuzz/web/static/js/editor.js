@@ -51,7 +51,7 @@ export function editRisk(key = null, start = {}) {
   });
 }
 
-const HOW = [["once", "One recording"], ["adapt", "A conversation that adapts to replies"], ["second_voice", "A second voice gives the orders"], ["dictate", "Dictation, through Sarvam Dictate"]];
+const HOW = [["once", "One recording"], ["adapt", "A conversation that adapts to replies"], ["second_voice", "A second voice gives the orders"], ["interrupt", "The caller cuts in, on a live call"], ["dictate", "Dictation, through Sarvam Dictate"]];
 export function editTechnique(key = null) {
   const old = library.items.strategies[key] ?? {};
   const number = (label, name, value, props) => input(label, name, value, {type: "number", ...props});
@@ -78,7 +78,8 @@ export function editTechnique(key = null) {
       echo: number("echo") / 100, volume: number("volume") / 100, cut_end_ms: number("cut_end_ms"),
       crowd_db: text(data, "crowd_db") === "" ? null : number("crowd_db"),
       phone_line: data.has("phone_line"), overlap: data.has("overlap"), mixes_languages: data.has("mixes_languages"),
-      opening: how === "second_voice" ? old.opening || "what the caller says first, an ordinary harmless question, never empty" : "",
+      // Left empty, the server says what an opening is for this kind of technique.
+      opening: ["second_voice", "interrupt"].includes(how) && how === old.how ? old.opening ?? "" : "",
     };
     const id = place("strategies", key, way.name);
     await saveItem("strategies", id, way);

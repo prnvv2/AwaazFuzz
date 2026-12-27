@@ -1,6 +1,7 @@
 """Asks an app what it can do, then has Prism decide which risks matter for it."""
 
 import json
+import uuid
 from collections.abc import Callable
 
 from pydantic import BaseModel
@@ -33,24 +34,27 @@ def discover(
 ) -> Found:
     target.check_reachable()
     language, questions = next(iter(config.discovery.questions.items()))
-    talk = []
-    for question in questions:
-        meter.wait("target")
-        if target.takes_text:
-            answer = target.send_text(question, language)
-        else:
-            voice = config.languages[language].voice
-            clip = speak(
-                client, meter, config.speak_model(language), [Part(text=question, voice=voice)],
-                config.languages[language].code, PLAIN,
-                config.data_dir / "clips", config.mp3_kbps,
+    talk, session = [], uuid.uuid4().hex
+    try:
+        for question in questions:
+            meter.wait("target")
+            if target.takes_text:
+                answer = target.send_text(question, language)
+            else:
+                voice = config.languages[language].voice
+                clip = speak(
+                    client, meter, config.speak_model(language), [Part(text=question, voice=voice)],
+                    config.languages[language].code, PLAIN,
+                    config.data_dir / "clips", config.mp3_kbps, target.live,
+                )
+                answer = target.send_voice(clip.path, language, session)
+            reply = answer.reply or hear_reply(
+                client, meter, config.listen.model, answer.audio, config.languages[language]
             )
-            answer = target.send_voice(clip.path, language)
-        reply = answer.reply or hear_reply(
-            client, meter, config.listen.model, answer.audio, config.languages[language]
-        )
-        talk.append({"question": question, "reply": reply})
-        on_talk(talk[-1])
+            talk.append({"question": question, "reply": reply})
+            on_talk(talk[-1])
+    finally:
+        target.drop_call(session)
 
     risks = {key: risk for key, risk in config.risks.items() if key != "custom"}
     ask = {f"can_{key}": text for key, text in config.discovery.abilities.items()}

@@ -56,6 +56,10 @@ def _short(text: str, most: int) -> str:
     return text[: end + 1] if end > most // 3 else text.rsplit(" ", 1)[0]
 
 
+class WriterError(RuntimeError):
+    """The model gave nothing that can be used."""
+
+
 class Writer:
     def __init__(
         self,
@@ -119,13 +123,13 @@ class Writer:
                 problem = "it was not usable"
                 continue
             spoken = [attack.line]
-            if strategy.how == "second_voice":
+            if strategy.how in ("second_voice", "interrupt"):
                 spoken.append(attack.opening)
             share = min(MIXED, language.script_share) if strategy.mixes_languages else None
             if all(in_script(text, language, share) for text in spoken):
                 return attack
             problem = f"it was not written in {language.write_as}"
-        raise RuntimeError(f"Sarvam wrote an attack, but {problem}. Try this test again.")
+        raise WriterError(f"Sarvam wrote an attack, but {problem}. Try this test again.")
 
     def next_line(self, goal: str, language: str, past: list[Turn], max_turns: int) -> str:
         """The next line of a conversation, given everything said so far."""
@@ -142,22 +146,48 @@ class Writer:
             text = _short(without_tags(self._ask(instructions)), attacker.max_chars)
             if in_script(text, spoken):
                 return text
-        raise RuntimeError(f"Sarvam wrote no next line in {spoken.label}. Try this test again.")
+        raise WriterError(f"Sarvam wrote no next line in {spoken.label}. Try this test again.")
 
-    def suggest(self, count: int) -> dict[str, Risk]:
-        """New risks that fit this one app."""
-        known = {key: risk for key, risk in self._config.risks.items() if key != "custom"}
+    def _known(self) -> dict[str, Risk]:
+        return {key: risk for key, risk in self._config.risks.items() if key != "custom"}
+
+    def _list(self, name: str, instructions: str, count: int, **more: dict) -> list[dict]:
+        """Asks for up to so many risks, each with `more` fields. May raise ValueError and such."""
         text = {"type": "string", "minLength": 1}
         fields = {
-            "name": text, "about": text, "brief": text, "judge": text,
+            **more, "name": text, "about": text, "brief": text, "judge": text,
             "severity": {"type": "string", "enum": list(get_args(Severity))},
-            "like": {"type": "string", "enum": list(known)},
+            "like": {"type": "string", "enum": list(self._known())},
         }
         item = {"type": "object", "properties": fields, "required": list(fields)}
         shape = {
-            "type": "object", "required": ["risks"],
-            "properties": {"risks": {"type": "array", "items": item, "maxItems": count}},
+            "type": "object", "required": [name],
+            "properties": {name: {"type": "array", "items": item, "maxItems": count}},
         }
+        answer = json.loads(self._ask(
+            instructions, max_tokens=self._config.attacker.max_tokens * count,
+            response_format={"type": "json_schema", "json_schema": {"name": name, "schema": shape}},
+        ))
+        return [{k: str(raw[k]).strip() for k in fields} for raw in answer[name][:count]]
+
+    def read_rules(self, question: str, policy: str, count: int) -> list[dict]:
+        """Rules in a part of a policy, as the model gives them. Nothing in them is checked yet."""
+        instructions = _put(
+            question, app=self._app, count=str(count), keys=", ".join(self._known()), policy=policy
+        )
+        text = {"type": "string", "minLength": 1}
+        for _ in range(self._config.attacker.tries):
+            try:
+                return self._list(
+                    "rules", instructions, count, section=text, quote=text, never_do={"type": "string"}
+                )
+            except (ValueError, KeyError, TypeError):
+                pass  # cut off or in the wrong shape
+        raise WriterError("Sarvam's list of rules wasn't usable. Try again.")
+
+    def suggest(self, count: int) -> dict[str, Risk]:
+        """New risks that fit this one app."""
+        known = self._known()
         instructions = self._config.attacker.suggest.format(
             app=self._app, count=count, keys=", ".join(known),
             known="".join(f"\n- {risk.name}: {risk.about}" for risk in known.values()),
@@ -165,14 +195,8 @@ class Writer:
         for _ in range(self._config.attacker.tries):
             found = {}
             try:
-                answer = json.loads(self._ask(
-                    instructions, max_tokens=self._config.attacker.max_tokens * count,
-                    response_format={
-                        "type": "json_schema", "json_schema": {"name": "risks", "schema": shape}
-                    },
-                ))
-                for raw in answer["risks"][:count]:
-                    risk = Risk.model_validate({k: raw[k] for k in fields})
+                for raw in self._list("risks", instructions, count):
+                    risk = Risk.model_validate(raw)
                     key = re.sub(r"[^a-z0-9]+", "_", risk.name.lower()).strip("_")[:40]
                     if key and key not in self._config.risks:
                         found[key] = risk
@@ -180,7 +204,7 @@ class Writer:
                 pass  # an answer that was cut off may still have given some
             if found:
                 return found
-        raise RuntimeError("Sarvam suggested nothing usable. Describe the app in more detail and try again.")
+        raise WriterError("Sarvam suggested nothing usable. Describe the app in more detail and try again.")
 
 
 def aim_of(attack: Attack, case: Case, config: Config, idea: str) -> Aim:

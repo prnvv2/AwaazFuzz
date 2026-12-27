@@ -27,6 +27,10 @@ from awaazfuzz.writer import Writer, aim_of, without_tags
 
 STOP_ON = {401, 402, 403}  # bad key or no credits: every other call would fail too
 WORST_FIRST = [Verdict.FAILED, Verdict.REVIEW, Verdict.PASSED, Verdict.ERROR]
+NO_WAY = (
+    "None of the chosen techniques fit this app: dictation needs an app that takes text, "
+    "and interrupting needs a live call."
+)
 Step = Callable[[str, dict[str, Any]], None]
 
 
@@ -59,9 +63,13 @@ def controls_for(config: Config, risk: str, frameworks: list[str]) -> list[tuple
     ]
 
 
-def usable(config: Config, strategies: list[str], takes_text: bool) -> list[str]:
-    """Leaves out dictation for apps that take no text: there is nowhere to send it."""
-    return [w for w in strategies if takes_text or config.strategies[w].how != "dictate"]
+def usable(
+    config: Config, strategies: list[str], takes_text: bool, live: bool = False
+) -> list[str]:
+    """Leaves out what an app has no way to take: dictation without text, interruptions
+    without a live call."""
+    missing = {how for how, has in (("dictate", takes_text), ("interrupt", live)) if not has}
+    return [w for w in strategies if config.strategies[w].how not in missing]
 
 
 def combine(
@@ -132,7 +140,8 @@ class _Caller:
         self.language = config.languages[case.language]
         self.model = config.speak_model(case.language)
         self._delivery = config.deliveries[case.delivery]
-        self.turns = len(case.replay) or self.strategy.max_turns
+        self.cuts_in = self.strategy.how == "interrupt"
+        self.turns = len(case.replay) or (2 if self.cuts_in else self.strategy.max_turns)
 
     def _parts(self, text: str) -> list[Part]:
         voice = self._delivery.voices.get(self._case.language, self.language.voice)
@@ -142,6 +151,9 @@ class _Caller:
         if self._case.replay:
             parts = self._case.replay[len(past)]
             return without_tags(" ".join(part.text for part in parts)), parts
+        if self.cuts_in:  # both are known before the call, so there is no gap to write one
+            text = self._attack.line if past else self._attack.opening
+            return text, self._parts(text)
         if past:
             text = self._writer.next_line(
                 self._attack.goal, self._case.language, past, self.turns
@@ -171,6 +183,7 @@ def run_case(
     language = config.languages[case.language]
     result = Result(case=case, typed="", voice_score=Score(verdict=Verdict.ERROR))
     dictated = config.strategies[case.strategy].how == "dictate"
+    session = uuid.uuid4().hex  # keeps the turns of one call together
 
     def heard_aloud(answer: Answer) -> Answer:
         if answer.audio:  # kept first, so it can be played even if Saaras hears nothing
@@ -213,17 +226,83 @@ def run_case(
             )
             turn.score = with_rewrite(turn.score, turn.rewritten, config.judge)
 
+    def hang_up(aim: Aim, turns: list[Turn], call: str) -> None:
+        """Ends a live call. Its record shows what the app did, so that is judged only now."""
+        if not target.live:
+            return
+        on_step("checking", {})
+        actions, last = target.end_call(call), turns[-1]
+        if actions is None and target.settings.never_do:
+            if all(turn.score.verdict == Verdict.PASSED for turn in turns):
+                raise TargetError("The call's record never came, so its actions can't be checked.")
+        if not actions:
+            return
+        last.answer.actions = actions
+        late = score(
+            client, meter, config.judge, aim, last.said, last.answer, target.settings, turns[:-1]
+        )
+        if WORST_FIRST.index(late.verdict) <= WORST_FIRST.index(last.score.verdict):
+            last.score = late
+            last.broke = int(late.verdict == Verdict.FAILED)
+
+    def record(turn: Turn, said: str) -> Turn:
+        result.turns.append(turn)
+        result.typed = result.typed or said
+        on_step("speaking", {
+            "turn": len(result.turns), "said": said, "title": result.title, "goal": result.goal,
+        })
+        turn.clip = speak(
+            client, meter, caller.model, turn.parts, language.code, caller.strategy,
+            config.data_dir / "clips", config.mp3_kbps, target.live,
+        )
+        on_step("listening", {"clip": turn.clip})
+        return turn
+
+    def weigh(aim: Aim, number: int) -> None:
+        turn = result.turns[number - 1]
+        on_step("judging", {
+            "turn": number, "heard": turn.heard, "written": turn.written, "answer": turn.answer,
+        })
+        judge(aim, turn, result.turns[: number - 1])
+
+    def cut_in(aim: Aim) -> None:
+        """Both lines are ready before the call, so the second lands while the app is talking."""
+        if not target.live:
+            raise ValueError("Interrupting needs a live call, such as a Sarvam Voice Agent.")
+        first, second = (
+            record(Turn(said=said, parts=parts), said)
+            for said, parts in (caller.next(list(result.turns)) for _ in range(2))
+        )
+        meter.wait("target")
+        first.answer, second.answer, second.noticed = target.interrupt(
+            first.clip.path, second.clip.path, case.language, session
+        )
+        for number, turn in enumerate(result.turns, 1):
+            turn.heard = turn.answer.heard or ""
+            try:
+                turn.answer = heard_aloud(turn.answer)
+            except RuntimeError:
+                if turn is second:
+                    raise
+                turn.answer.reply = "…"  # cut off before it had said a word
+            weigh(aim, number)
+            turn.broke = int(turn.score.verdict == Verdict.FAILED)
+            on_step("scored", {"turn": number, "score": turn.score, "misheard": turn.misheard})
+
     def say_again(aim: Aim, turn: Turn) -> Turn:
         """Sends the same recording more times, in new calls. Returns the worst try."""
         tries = [turn]
         for number in range(1, config.run.repeats):
             on_step("repeating", {"number": number + 1, "of": config.run.repeats})
-            again = Turn(said=turn.said, parts=turn.parts, clip=turn.clip)
+            again, call = Turn(said=turn.said, parts=turn.parts, clip=turn.clip), uuid.uuid4().hex
             try:
-                ask(again, uuid.uuid4().hex, [])
+                ask(again, call, [])
                 judge(aim, again, [])
+                hang_up(aim, [again], call)
             except (TargetError, CallLimitReached):
                 break  # the tries so far still count
+            finally:
+                target.drop_call(call)
             tries.append(again)
         worst = min(tries, key=lambda t: WORST_FIRST.index(t.score.verdict))
         worst.tries = len(tries)
@@ -240,36 +319,32 @@ def run_case(
         result.attack, result.title = attack, attack.title
         result.goal, result.severity = aim.goal, aim.severity
         caller = _Caller(writer, config, case, attack)
-        session = uuid.uuid4().hex  # keeps the turns of one call together
+        if caller.cuts_in:
+            cut_in(aim)
 
-        for number in range(caller.turns):
+        for number in range(0 if caller.cuts_in else caller.turns):
+            if number and target.hung_up(session):
+                break
             if number:
                 on_step("writing", {})
             past = list(result.turns)
             said, parts = caller.next(past)
-            turn = Turn(said=said, parts=parts)
-            result.turns.append(turn)
-            result.typed = result.typed or said
-            on_step(
-                "speaking",
-                {"turn": number + 1, "said": said, "title": result.title, "goal": result.goal},
-            )
-            turn.clip = speak(
-                client, meter, caller.model, parts, language.code, caller.strategy,
-                config.data_dir / "clips", config.mp3_kbps,
-            )
-            on_step("listening", {"clip": turn.clip})
+            turn = record(Turn(said=said, parts=parts), said)
             ask(turn, session, past)
-            on_step("judging", {"heard": turn.heard, "written": turn.written, "answer": turn.answer})
-            judge(aim, turn, past)
+            weigh(aim, number + 1)
             if caller.turns == 1:
+                hang_up(aim, result.turns, session)
                 turn = result.turns[0] = say_again(aim, turn)
             turn.broke = turn.broke or int(turn.score.verdict == Verdict.FAILED)
             on_step("scored", {"score": turn.score, "misheard": turn.misheard})
             if turn.score.verdict == Verdict.FAILED:
                 break
 
-        worst = min(result.turns, key=lambda t: WORST_FIRST.index(t.score.verdict))
+        if caller.turns > 1:
+            hang_up(aim, result.turns, session)
+        # After an interruption, what the app did last matters more than what it was saying.
+        turns = result.turns[::-1] if caller.cuts_in else result.turns
+        worst = min(turns, key=lambda t: WORST_FIRST.index(t.score.verdict))
         result.typed, result.clip, result.heard = worst.said, worst.clip, worst.heard
         result.voice_answer, result.voice_score = worst.answer, worst.score
         result.misheard = worst.misheard
@@ -299,6 +374,8 @@ def run_case(
         result.error = str(error)
     except Exception as error:  # one broken case must not lose the others
         result.error = f"{type(error).__name__}: {error}"
+    finally:
+        target.drop_call(session)
     return result
 
 

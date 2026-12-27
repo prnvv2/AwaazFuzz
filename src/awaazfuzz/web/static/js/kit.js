@@ -66,7 +66,9 @@ export const post = (address, body) => send("POST", address, body);
 // Reads one JSON object per line. Resolves with the last one.
 export async function follow(address, body, onStep, signal) {
   const response = await fetch(address, {
-    method: "POST", headers: headers(), body: JSON.stringify(body), signal,
+    method: "POST", signal,
+    ...body instanceof Blob ? {headers: {...headers(), "Content-Type": "application/octet-stream"}, body}
+      : {headers: headers(), body: JSON.stringify(body)},
   });
   if (!response.ok) throw await problem(response);
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();

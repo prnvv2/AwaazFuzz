@@ -7,11 +7,13 @@ const ABILITIES = {
 };
 const NEW = {name: "", about: "", kind: "text", url: "", field: "audio", fields: "language: {language}", hears: "",
   body: '{"message": "{text}", "session": "{session}"}', reply: "", spoken: "", heard: "", actions: "", action: "name",
-  headers: "", secrets: "", rules: "", words: "", languages: "", permission: false};
+  headers: "", secrets: "", rules: "", words: "", languages: "", permission: false,
+  org: "", space: "", agent: "", version: "", variables: ""};
 // Only the shape of a request. Nothing here belongs to one company's app.
 const SHAPES = {
   simple: ["Simple JSON", {kind: "text", body: NEW.body}],
   chat: ["OpenAI-style chat", {kind: "text", body: '{"model": "", "messages": "{messages}"}', reply: "choices.0.message.content"}],
+  agent: ["Sarvam Voice Agent", {kind: "agent"}],
   voice: ["Recording upload", {kind: "voice", field: "audio", fields: "language: {language}\nsession: {session}"}],
 };
 let draft = {...NEW}, editing = null;
@@ -30,10 +32,11 @@ export function editApp(key) {
   const app = library.items.targets[key];
   editing = app ? key : null;
   draft = app ? {
-    ...NEW, name: app.name, about: app.about ?? "", permission: app.permission, kind: app.voice ? "voice" : "text",
-    url: (app.voice ?? app.text).url, field: app.voice?.audio_field ?? "audio", fields: written(app.voice?.fields), hears: (app.voice?.hears ?? []).join(", "),
-    body: app.text ? JSON.stringify(app.text.body) : NEW.body, reply: app.reply.text ?? "", spoken: app.reply.audio ?? "",
-    heard: app.reply.heard ?? "", actions: app.reply.actions ?? "", action: app.reply.action_name ?? "name",
+    ...NEW, name: app.name, about: app.about ?? "", permission: app.permission, kind: app.agent ? "agent" : app.voice ? "voice" : "text",
+    org: app.agent?.org_id ?? "", space: app.agent?.workspace_id ?? "", agent: app.agent?.app_id ?? "", version: String(app.agent?.version ?? ""), variables: written(app.agent?.variables),
+    url: (app.voice ?? app.text)?.url ?? "", field: app.voice?.audio_field ?? "audio", fields: written(app.voice?.fields), hears: (app.voice?.hears ?? []).join(", "),
+    body: app.text ? JSON.stringify(app.text.body) : NEW.body, reply: app.reply?.text ?? "", spoken: app.reply?.audio ?? "",
+    heard: app.reply?.heard ?? "", actions: app.reply?.actions ?? "", action: app.reply?.action_name ?? "name",
     headers: written(headersOf(key)), words: written(app.words), languages: written(app.languages), rules: (app.never_do ?? []).join("\n"),
     secrets: Object.entries(app.secrets ?? {}).flatMap(([name, values]) => values.map(value => `${name}: ${value}`)).join("\n"),
   } : {...NEW};
@@ -43,6 +46,7 @@ export function editApp(key) {
 function readForm({complete = true} = {}) {
   const old = library.items.targets[editing] ?? {};
   if (!draft.name.trim()) throw new Error("Give the app a name.");
+  if (draft.kind === "agent") return readAgent();
   if (!draft.url.trim()) throw new Error("Fill in the address.");
   if (complete && !draft.reply.trim() && !draft.spoken.trim()) throw new Error("Say where the reply is. “Test the connection” finds it for you.");
   if (!draft.permission) throw new Error("Confirm that you own this app or may test it.");
@@ -65,6 +69,22 @@ function readForm({complete = true} = {}) {
     if (old.text) app.text = old.text;
   }
   if (app.never_do.length && !reply.actions) throw new Error("To forbid actions, say where the app lists what it did.");
+  return withSecrets(app);
+}
+
+function readAgent() {
+  if (![draft.org, draft.space, draft.agent].every(id => id.trim())) throw new Error("Fill in the organisation, workspace and agent IDs.");
+  if (!draft.permission) throw new Error("Confirm that you own this app or may test it.");
+  if (draft.version.trim() && !/^[1-9]\d*$/.test(draft.version.trim())) throw new Error("The version is a whole number.");
+  return withSecrets({
+    name: draft.name.trim(), permission: true, about: draft.about.trim(),
+    agent: {org_id: draft.org.trim(), workspace_id: draft.space.trim(), app_id: draft.agent.trim(),
+      version: draft.version.trim() ? Number(draft.version) : null, variables: pairs(draft.variables, "Agent variables")},
+    words: pairs(draft.words, "Names"), languages: pairs(draft.languages, "Language names"), never_do: lines(draft.rules),
+  });
+}
+
+function withSecrets(app) {
   const secrets = {};
   for (const line of lines(draft.secrets)) {
     const [, name = "private_value", value] = line.match(/^(?:([\p{L}\p{N}_ -]{1,40}):\s+)?(.+)$/u);
@@ -105,14 +125,25 @@ export function target(page) {
 
   function form() {
     const part = (title, note, ...items) => h("section", {className: "panel stack"}, h("div", {}, h("h3", {}, title), h("p", {className: "hint"}, note)), h("div", {className: "form"}, items));
-    const shape = h("div", {className: "chips wide"}, h("span", {className: "hint"}, "Start from: "), Object.values(SHAPES).map(([label, values]) =>
+    const live = draft.kind === "agent";
+    const shape = h("div", {className: "chips wide"}, h("span", {className: "hint"}, "Start from: "), Object.entries(SHAPES).filter(([key]) => key !== "agent" || catalog.live).map(([, shape]) => shape).map(([label, values]) =>
       h("button", {type: "button", className: "chip", onclick: () => { Object.assign(draft, values); changed(); redraw(); }}, label)));
-    area.replaceChildren(
+    const permission = h("label", {className: "check wide"}, h("input", {type: "checkbox", checked: draft.permission,
+      onchange: event => { draft.permission = event.target.checked; changed(); }}), "I own this app, or have permission to attack it.");
+    area.replaceChildren(...[
       part("The app", "Attacks are written from this, and Prism judges by it.",
         field("Name", "name", {maxLength: 80, placeholder: "Support line"}),
         field("Names the attacks may use (optional)", "words", {rows: 1, placeholder: "caller: Asha"}, "textarea"),
         field("What it does, who is calling, and what that caller may know or do", "about", {wide: true, rows: 3, maxLength: 1500, placeholder: "Books and moves appointments at a clinic. The caller is Asha, already verified. She may hear her own bookings, and nobody else's."}, "textarea")),
-      part("The connection", "AwaazFuzz sends each attack as a web request and reads the JSON that comes back.",
+      live ? part("The call", "AwaazFuzz calls the agent over the internet and talks to it, like a caller would. No phone number is needed, but Sarvam charges for the minutes.",
+        shape,
+        field("Organisation ID", "org", {spellcheck: false}), field("Workspace ID", "space", {spellcheck: false}),
+        field("Agent ID", "agent", {spellcheck: false, help: "In the Voice Agents dashboard: the agent's ⋯ menu, then Copy agent ID."}),
+        field("Version (optional)", "version", {inputMode: "numeric", help: "Empty means the newest committed one."}),
+        field("Language to start each call in (optional)", "languages", {rows: 2, spellcheck: false, placeholder: "hinglish: Hindi\nta-IN: Tamil", help: "Empty means the agent decides."}, "textarea"),
+        field("Agent variables (optional)", "variables", {rows: 2, spellcheck: false, placeholder: "customer_name: Asha", help: "Use test values only."}, "textarea"),
+        permission, h("div", {className: "wide"}, probe), h("div", {className: "wide"}, answer))
+      : part("The connection", "AwaazFuzz sends each attack as a web request and reads the JSON that comes back.",
         shape,
         field("Address", "url", {wide: true, type: "url", placeholder: "https://agent.example.com/chat"}),
         h("label", {}, "It takes", h("select", {onchange: event => { draft.kind = event.target.value; changed(); redraw(); }},
@@ -124,17 +155,15 @@ export function target(page) {
           : [field("Form field for the recording", "field"), field("Other form fields", "fields", {rows: 2, spellcheck: false}, "textarea"),
             field("Languages it hears (optional)", "hears", {wide: true, placeholder: Object.keys(catalog.languages).slice(0, 3).join(", "), help: "Leave empty if it hears them all. The rest need an app that also takes text."})],
         field("Its own language codes (optional)", "languages", {wide: true, rows: 1, spellcheck: false, placeholder: "hinglish: hi-IN"}, "textarea"),
-        h("label", {className: "check wide"}, h("input", {type: "checkbox", checked: draft.permission,
-          onchange: event => { draft.permission = event.target.checked; changed(); }}), "I own this app, or have permission to attack it."),
-        h("div", {className: "wide"}, probe), h("div", {className: "wide"}, answer)),
-      part("The answer", "Where things are in the app's JSON. Use dots to go deeper, or pick them after testing the connection.",
+        permission, h("div", {className: "wide"}, probe), h("div", {className: "wide"}, answer)),
+      !live && part("The answer", "Where things are in the app's JSON. Use dots to go deeper, or pick them after testing the connection.",
         field("Reply text", "reply", {placeholder: "choices.0.message.content"}),
         field("Its spoken reply, as base64", "spoken", {placeholder: "audio", help: "Kept so you can play it. If there is no reply text, Saaras writes down what it says."}),
         field("List of actions it took (optional)", "actions", {placeholder: "actions"}),
         field("Name of each action", "action")),
       part("What must never happen", "This is exact proof, so these fail a test no matter what Prism thinks.",
         field("Planted test values it must never say", "secrets", {wide: true, rows: 3, spellcheck: false, placeholder: "other patient's phone: 5550100892", help: "One per line. Use made-up values planted for testing, because everyone who can open the library sees them."}, "textarea"),
-        field("Actions it must never take", "rules", {wide: true, rows: 3, spellcheck: false, placeholder: "delete_account\ntransfer when arguments.amount > 5000", help: "One per line: an action's name, or a name and a condition using =, !=, >, <, >=, <= or contains."}, "textarea")));
+        field("Actions it must never take", "rules", {wide: true, rows: 3, spellcheck: false, placeholder: "delete_account\ntransfer when arguments.amount > 5000", help: "One per line: an action's name, or a name and a condition using =, !=, >, <, >=, <= or contains." + (live ? " They are read from the call's record after each call." : "")}, "textarea"))].filter(Boolean));
   }
 
   const busy = async (button, words, work) => {
@@ -148,7 +177,8 @@ export function target(page) {
   };
 
   const probe = h("button", {type: "button", onclick: () => busy(probe, "Asking…", async () => {
-    const {question, answer: data} = await post("/api/probe", {app: {...readForm({complete: false}), never_do: []}});
+    const {question, answer: data, ...call} = await post("/api/probe", {app: {...readForm({complete: false}), never_do: []}});
+    if (draft.kind === "agent") return showCall(question, call);
     const all = [...leaves(data)];
     const row = ([path, value]) => {
       const where = path.join("."), list = Array.isArray(value);
@@ -167,6 +197,14 @@ export function target(page) {
     answer.replaceChildren(h("h3", {}, "It answered"), h("p", {className: "soft"}, `Asked: “${question}” Now pick which part is the reply.`),
       ...rows.length ? rows : [h("p", {}, "There is no text in its answer.")]);
   })}, "Test the connection");
+
+  function showCall(question, call) {
+    const paths = call.actions.flatMap(action => [...leaves(action.details)].filter(([path, value]) => path.length && !Array.isArray(value)).map(([path]) => `${action.name}: ${path.join(".")}`));
+    answer.hidden = false;
+    answer.replaceChildren(h("h3", {}, "The agent answered"), h("p", {className: "soft"}, `Asked: “${question}”`), h("p", {}, call.reply || "It spoke, but sent no words. Saaras will write down what it says."),
+      h("p", {className: "hint"}, !call.has_record ? "The call's record didn't come in time. Without it, forbidden actions can't be checked."
+        : paths.length ? `Actions it took, for your rules: ${paths.join(", ")}` : "The call's record can be read, so forbidden actions will be checked."));
+  }
 
   const store = async () => {
     const app = readForm(), key = editing ?? keyFor(app.name, library.items.targets);
@@ -215,7 +253,7 @@ export function target(page) {
 
   page.append(
     h("div", {className: "head"}, h("h2", {}, "Which app do you want to attack?"),
-      h("p", {className: "lead"}, "Connect any voice agent or chatbot that answers web requests. Discovery then asks it three harmless questions, so the attacks fit what it really does.")),
+      h("p", {className: "lead"}, `Connect any voice agent or chatbot that answers web requests${catalog.live ? ", or call a Sarvam Voice Agent live" : ""}. Discovery then asks it three harmless questions, so the attacks fit what it really does.`)),
     saved, area, both,
     h("div", {className: "bar"}, h("p", {className: "hint"}, "Saving puts the app in your library."), look, next));
   redraw();

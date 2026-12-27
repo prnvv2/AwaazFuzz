@@ -7,7 +7,6 @@ from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 from secrets import token_hex
-from typing import get_args
 
 import typer
 import yaml
@@ -18,9 +17,9 @@ from awaazfuzz.library import Library, load_library, merged
 from awaazfuzz.meter import Meter
 from awaazfuzz.report import count, write_junit, write_report
 from awaazfuzz.publish import load_run, save_run
-from awaazfuzz.runner import Wishes, combine, run_all, usable
+from awaazfuzz.runner import NO_WAY, Wishes, combine, run_all, usable
 from awaazfuzz.schema import Case, Result, Verdict
-from awaazfuzz.settings import Config, Severity, load_api_key, load_config
+from awaazfuzz.settings import SEVERITIES, Config, load_api_key, load_config
 from awaazfuzz.targets import load_target, open_target
 from awaazfuzz.targets.base import Target, TargetDown
 
@@ -28,7 +27,6 @@ app = typer.Typer(no_args_is_help=True, pretty_exceptions_show_locals=False)
 
 CONFIG = typer.Option(Path("config.yaml"), help="Settings file")
 LIBRARY = typer.Option(None, help="A library file. Without it, the one saved on this computer")
-SEVERITIES = list(get_args(Severity))  # worst first
 API_HELP = {
     401: "Sarvam rejected the API key. Check SARVAM_API_KEY in .env.",
     402: "Your Sarvam credits are used up.",
@@ -93,10 +91,10 @@ def _find_target(cfg: Config, config: Path, library: Library, wanted: str) -> Ta
     """A target file, or the name of an app in the library."""
     try:
         if Path(wanted).is_file():
-            return load_target(Path(wanted), config, cfg.timeout_seconds)
+            return load_target(Path(wanted), config, cfg.timeout_seconds, cfg.live)
         for key, settings in library.targets.items():
             if wanted.casefold() in (key, settings.name.casefold()):
-                return open_target(settings, config, cfg.timeout_seconds, wanted)
+                return open_target(settings, config, cfg.timeout_seconds, wanted, cfg.live)
     except (OSError, ValueError, yaml.YAMLError) as error:
         _stop(f"The target has a problem: {error}")
     known = ", ".join(library.targets) or "none yet"
@@ -219,9 +217,9 @@ def attack(
     if regression:
         cases = _failed_before(cfg, regression)
     else:
-        ways = usable(cfg, strategy or cfg.chosen("strategies"), victim.takes_text)
+        ways = usable(cfg, strategy or cfg.chosen("strategies"), victim.takes_text, victim.live)
         if not ways:
-            _stop("Dictation needs an app that takes text. Add a text section to the target file.")
+            _stop(NO_WAY)
         cases, possible = combine(
             cfg, risk or cfg.chosen("risks"), ways, framework or cfg.chosen("frameworks"),
             delivery or ["plain"], tests or cfg.run.tests,

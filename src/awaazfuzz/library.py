@@ -8,15 +8,16 @@ import re
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from pydantic import Field, StringConstraints
+from pydantic import Field, StringConstraints, TypeAdapter
 
 from awaazfuzz.settings import Config, Framework, Risk, Strategy, Strict, read_yaml
-from awaazfuzz.targets.http import HttpSettings
+from awaazfuzz.targets import APP, AppSettings
 
 Key = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_]{0,59}$")]
 Kind = Literal["targets", "risks", "strategies", "frameworks"]
-KINDS: dict[str, type[Strict]] = {
-    "targets": HttpSettings, "risks": Risk, "strategies": Strategy, "frameworks": Framework,
+KINDS: dict[str, TypeAdapter] = {
+    "targets": APP, "risks": TypeAdapter(Risk), "strategies": TypeAdapter(Strategy),
+    "frameworks": TypeAdapter(Framework),
 }
 BUILT_IN = {"custom", "regression"}  # these work in their own way
 
@@ -30,10 +31,10 @@ class Layers(Strict):
 
 
 class Library(Layers):
-    targets: dict[Key, HttpSettings] = {}
+    targets: dict[Key, AppSettings] = {}
 
 
-def without_keys(key: str, target: HttpSettings) -> HttpSettings:
+def without_keys(key: str, target: AppSettings) -> AppSettings:
     """The target with every login key replaced by the name of a variable."""
     def name(header: str) -> str:
         return "${" + re.sub(r"\W+", "_", f"{key}_{header}").upper() + "}"

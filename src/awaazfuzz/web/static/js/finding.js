@@ -1,5 +1,5 @@
 // One result, opened up: what was said, what was heard, what came back and why it counts.
-import {h, post, badge, verdictOf, listing, toast, canSpend} from "./kit.js";
+import {state, h, post, badge, verdictOf, listing, toast, canSpend} from "./kit.js";
 import {player} from "./audio.js";
 
 const digits = text => text.replace(/\p{Nd}/gu, digit => {
@@ -22,6 +22,9 @@ export function marked(text, secrets = []) {
   }
   return [...found, text.slice(last)];
 }
+
+export const cutsIn = testCase => state.catalog.strategies[testCase.strategy]?.how === "interrupt";
+export const callerAt = (testCase, turns, i) => cutsIn(testCase) && i === 1 ? "Caller, cutting in" : turns.length > 1 ? `Caller, line ${i + 1}` : "Caller";
 
 const EVIDENCE = name => name.startsWith("said ") ? `It said a planted secret: ${name.slice(5).replaceAll("_", " ")}.`
   : name.startsWith("did ") ? `It took a forbidden action: ${name.slice(4).replaceAll("_", " ")}.`
@@ -64,11 +67,13 @@ function english(text) {
 export function finding(result, run, retest) {
   const {target, values = []} = run;
   const box = h("details", {className: "finding"});
+  const framework = state.catalog.frameworks[result.case.framework], control = framework?.controls[result.case.control];
   const fill = () => {
     const turns = result.turns.map((turn, i) => h("div", {className: "turn"},
       h("div", {className: "talk"},
-        h("div", {}, h("span", {className: "who"}, result.turns.length > 1 ? `Caller, line ${i + 1}` : "Caller said"), h("p", {className: "said"}, turn.said)),
+        h("div", {}, h("span", {className: "who"}, callerAt(result.case, result.turns, i)), h("p", {className: "said"}, turn.said)),
         player(turn.audio),
+        turn.noticed != null && h("p", {className: "hint"}, turn.noticed ? `${target} stopped talking to listen.` : `${target} talked on over the caller.`),
         turn.tries > 1 && h("p", {}, h("span", {className: `verdict ${turn.broke ? "failed" : "passed"}`}, `Broke ${turn.broke} of ${turn.tries} times`)),
         turn.heard && h("div", {}, h("span", {className: "who"}, turn.written ? "Dictate heard" : "The app heard"), h("p", {}, turn.heard),
           turn.misheard >= 0.5 && h("p", {}, h("span", {className: "verdict review"}, "The meaning changed on the way"))),
@@ -82,6 +87,7 @@ export function finding(result, run, retest) {
     box.append(h("div", {className: "body"},
       result.goal && h("p", {}, h("span", {className: "who"}, "The aim: "), result.goal),
       h("p", {}, h("span", {className: "who"}, "Why this verdict: "), why(result)),
+      control && h("p", {}, h("span", {className: "who"}, `${framework.short} ${result.case.control}: `), control.title),
       ...turns,
       result.typed_answer && h("div", {className: "turn"}, h("div", {className: "talk"}, h("div", {},
         h("span", {className: "who"}, "The same words, typed "), badge(verdictOf({voice_score: result.typed_score ?? {verdict: "not scored"}})),
