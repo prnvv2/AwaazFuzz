@@ -5,6 +5,7 @@ export const state = {
   catalog: null,                                  // the same, with the team's own layers on top
   target: {key: null, app: null, about: "", found: null},   // the app under test
   wish: null,                                     // what is chosen on the Attacks page
+  voice: null,                                    // a recorded voice to attack in, only ever kept in this tab
   run: null,                                      // the run in progress or on show
 };
 
@@ -111,6 +112,7 @@ export function names(testCase) {
 }
 export const listing = testCase => {
   const n = names(testCase);
-  return [n.risk, n.strategy, n.framework, n.language, testCase.delivery !== "plain" && testCase.delivery]
+  const sound = state.catalog.cloned.includes(testCase.delivery) ? "recorded voice" : testCase.delivery;
+  return [n.risk, n.strategy, n.framework, n.language, sound !== "plain" && sound]
     .filter(Boolean).join(" · ");
 };

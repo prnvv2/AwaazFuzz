@@ -29,10 +29,11 @@ from awaazfuzz.meter import Meter, Pace
 from awaazfuzz.library import KINDS, Key, Kind, Layers, merged, without_keys
 from awaazfuzz.policy import Page, PolicyError, read_policy, rules_in
 from awaazfuzz.publish import load_run, public_answer, public_result
-from awaazfuzz.runner import NO_WAY, Wishes, combine, run_case, usable
-from awaazfuzz.schema import Answer, Attack, Case, Clip, Part
+from awaazfuzz.runner import NO_WAY, Wishes, combine, needs_voice, run_case, usable
+from awaazfuzz.schema import CLONED, Answer, Attack, Case, Clip, Part
 from awaazfuzz.settings import Config, load_api_key, load_config, load_env
-from awaazfuzz.speech.sarvam_tts import speak
+from awaazfuzz.speech.sarvam_clone import OwnVoice, VoiceError, saved_voices
+from awaazfuzz.speech.sarvam_tts import NO_VOICE, speak
 from awaazfuzz.speech.sound import MEDIA_TYPES
 from awaazfuzz.targets import TYPES, AppSettings, agent_key
 from awaazfuzz.targets.base import Target, TargetDown, TargetError, TargetSettings
@@ -46,6 +47,7 @@ from awaazfuzz.writer import Writer, WriterError
 STATIC = Path(__file__).with_name("static")
 MAX_BODY = 300_000  # bytes
 MAX_RUN = 900_000  # a run without its recordings; small databases take 1 MB at once
+MAX_VOICE = 1_000_000  # an attack with a recorded voice in it
 MAX_SHOWN = 20_000  # characters of an app's raw answer
 PROBLEMS = {
     401: "Sarvam didn't accept the API key.",
@@ -76,6 +78,7 @@ class PlanRequest(BaseModel):
     layers: Layers = Layers()
     takes_text: bool = True
     live: bool = False
+    voice: bool = False  # whether there is a recorded one
     risks: list[str] = Field(max_length=80)
     strategies: list[str] = Field(max_length=100)
     frameworks: list[str] = Field(max_length=50)
@@ -92,7 +95,21 @@ class Wanted(Aimed):
     tried: list[Annotated[str, Field(max_length=400)]] = Field(default=[], max_length=12)
 
 
+class GivenVoice(BaseModel):
+    """A voice someone recorded, or saved in Content Studio, and their word that it may be used."""
+
+    consent: bool = False
+    clip: str = Field(default="", max_length=900_000, repr=False)  # a WAV, as base64
+    voice_id: str = Field(default="", pattern=r"^(svc-[\w-]{1,60})?$", repr=False)
+
+
+class TryVoice(BaseModel):
+    voice: GivenVoice
+    language: str = "en-IN"
+
+
 class AttackRequest(Wanted):
+    voice: GivenVoice | None = None
     compare_typed: bool = True
     repeats: int = Field(default=1, ge=1)
 
@@ -131,7 +148,8 @@ def create_app(config_path: Path, public: bool = False) -> FastAPI:
         config.data_dir = Path(tempfile.gettempdir()) / "awaazfuzz"
     own_key = load_api_key(config_path)
     own_agent_key = agent_key(load_env(config_path))
-    limits = {"/api/team/runs": MAX_RUN, "/api/policy": config.policy.max_bytes, "/api/policy/rules": MAX_RUN}
+    limits = {"/api/team/runs": MAX_RUN, "/api/policy": config.policy.max_bytes, "/api/policy/rules": MAX_RUN,
+              "/api/attack": MAX_VOICE, "/api/voice/try": MAX_VOICE}
     access_code = load_env(config_path).get("AWAAZFUZZ_ACCESS_CODE", "")
     allowance = Allowance(config.web.tests_per_hour, config.web.tests_per_day)
     pace = Pace(config.calls_per_minute)
@@ -186,6 +204,28 @@ def create_app(config_path: Path, public: bool = False) -> FastAPI:
             return LiveTarget(app, key, config.live, config.timeout_seconds)
         # Headers are used as typed. ${NAMES} are never filled in from this server's keys.
         return HttpTarget(app, config.timeout_seconds, guard=guard)
+
+    def lends_voices(key: str) -> None:
+        """Visitors may only copy voices on a key of ours if they were given the access code."""
+        if public and key == own_key and not access_code:
+            raise HTTPException(400, "Copying a voice here needs your own Sarvam key.")
+
+    def voice_from(given: GivenVoice, key: str) -> OwnVoice:
+        if not given.consent:
+            raise HTTPException(400, "Confirm that this is your voice, or that its owner agreed.")
+        lends_voices(key)
+        if given.voice_id:
+            sees_studio(key)
+        try:
+            return OwnVoice(config.clone, base64.b64decode(given.clip, validate=True), given.voice_id)
+        except VoiceError as error:
+            raise HTTPException(400, str(error)) from None
+        except ValueError:
+            raise HTTPException(400, "That recording can't be read. Record it again.") from None
+
+    def sees_studio(key: str) -> None:
+        if public and key == own_key:  # those are the voices of whoever runs this site
+            raise HTTPException(400, "Voices from Content Studio need your own Sarvam key.")
 
     def with_layers(layers: Layers) -> Config:
         try:
@@ -271,6 +311,9 @@ def create_app(config_path: Path, public: bool = False) -> FastAPI:
             "needs_code": bool(access_code),
             "public": public,
             "live": not public,
+            "clone": config.clone.model_dump(include={"id", "shortest_seconds", "longest_seconds"}),
+            "clone_needs_key": public and not access_code,
+            "cloned": [key for key, how in config.deliveries.items() if how.clone],
             "defaults": {"languages": config.run.languages, "typed": config.run.compare_typed},
         }
 
@@ -282,7 +325,9 @@ def create_app(config_path: Path, public: bool = False) -> FastAPI:
         check("framework", wanted.frameworks, config.frameworks)
         check("language", wanted.languages, config.languages)
         check("delivery", wanted.deliveries, config.deliveries)
-        ways = usable(config, wanted.strategies, wanted.takes_text, wanted.live)
+        ways = usable(config, wanted.strategies, wanted.takes_text, wanted.live, wanted.voice)
+        if not wanted.voice and any(config.deliveries[d].clone for d in wanted.deliveries):
+            raise HTTPException(400, NO_VOICE)
         if wanted.strategies and not ways:
             raise HTTPException(400, NO_WAY)
         settings = config.model_copy(
@@ -306,10 +351,23 @@ def create_app(config_path: Path, public: bool = False) -> FastAPI:
         )
         check_app(wanted.app)
         key = key_for(request, 1 + (repeats - 1) * 0.5)
+        own = None
+        if needs_voice(settings, wanted.case):
+            if wanted.voice is None:
+                raise HTTPException(400, NO_VOICE)
+            own = voice_from(wanted.voice, key)
         target = target_for(wanted.app, key)
         client, meter = client_for(key)
 
         def work(tell: Callable[[str, dict[str, Any]], None]) -> dict[str, Any]:
+            if own is None:
+                return test(tell)
+            # Nothing said in someone's own voice stays on this computer.
+            with tempfile.TemporaryDirectory(prefix="awaazfuzz-", ignore_cleanup_errors=True) as folder:
+                settings.data_dir = Path(folder)
+                return test(tell)
+
+        def test(tell: Callable[[str, dict[str, Any]], None]) -> dict[str, Any]:
             def step(name: str, data: dict[str, Any]) -> None:
                 shown = {
                     k: v.model_dump(mode="json") if isinstance(v, BaseModel) else v
@@ -323,7 +381,7 @@ def create_app(config_path: Path, public: bool = False) -> FastAPI:
                 tell(name, shown)
 
             result = run_case(
-                client, meter, settings, target, wanted.case, step, wishes
+                client, meter, settings, target, wanted.case, step, wishes, own
             )
             return {
                 "result": public_result(result, as_data),
@@ -331,6 +389,37 @@ def create_app(config_path: Path, public: bool = False) -> FastAPI:
             }
 
         return stream(work)
+
+    @app.get("/api/voices")
+    def voices(request: Request) -> dict[str, Any]:
+        """Voices already cloned in Content Studio."""
+        key = key_for(request, 0)
+        sees_studio(key)
+        return {"voices": saved_voices(client_for(key)[0])}
+
+    @app.post("/api/voice/try")
+    def try_voice(wanted: TryVoice, request: Request) -> dict[str, str]:
+        """Says one harmless sentence, so that its owner can hear the copy before using it."""
+        check("language", [wanted.language], config.languages)
+        key = key_for(request, 0.3)
+        own, language = voice_from(wanted.voice, key), config.languages[wanted.language]
+        client, meter = client_for(key)
+        text = config.clone.sample
+        try:
+            if language.code != "en-IN":
+                text = translate(client, meter, config, text, "en-IN", language.code)
+            with tempfile.TemporaryDirectory(prefix="awaazfuzz-", ignore_cleanup_errors=True) as folder:
+                clip = speak(
+                    client, meter, config.speak_model(wanted.language), [Part(text=text, voice=CLONED)],
+                    language.code, PLAIN, Path(folder), config.mp3_kbps, own=own,
+                )
+                return {"text": text, "audio": as_data(clip.path)}
+        except ApiError as error:
+            if error.status_code in (400, 422):
+                raise HTTPException(
+                    400, "Sarvam couldn't copy that recording. Try again somewhere quiet, with one person speaking."
+                ) from None
+            raise
 
     @app.post("/api/discover")
     def look_around(wanted: Aimed, request: Request) -> StreamingResponse:
@@ -548,11 +637,17 @@ def as_data(path: Path) -> str:
 
 
 def to_english(client: SarvamAI, meter: Meter, config: Config, text: str) -> str:
+    return translate(client, meter, config, text, "auto", "en-IN")
+
+
+def translate(
+    client: SarvamAI, meter: Meter, config: Config, text: str, source: str, wanted: str
+) -> str:
     meter.wait("translate")
     response = client.text.translate(
         input=text,
-        source_language_code="auto",
-        target_language_code="en-IN",
+        source_language_code=source,
+        target_language_code=wanted,
         model=config.translate.to_english,
     )
     return response.translated_text.strip()

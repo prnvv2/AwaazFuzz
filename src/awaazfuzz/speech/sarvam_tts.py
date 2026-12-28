@@ -1,4 +1,4 @@
-"""Speaks a script with Bulbul and keeps the clip, as MP3, for reuse."""
+"""Speaks a script with Bulbul, or in a recorded voice, and keeps the clip as MP3 for reuse."""
 
 import base64
 import hashlib
@@ -11,12 +11,15 @@ import lameenc
 from sarvamai import SarvamAI
 
 from awaazfuzz.meter import Meter
-from awaazfuzz.schema import Clip, Part
+from awaazfuzz.schema import CLONED, Clip, Part
 from awaazfuzz.settings import SpeakModel, Strategy
+from awaazfuzz.speech.sarvam_clone import OwnVoice
 from awaazfuzz.speech.sound import (
     add_crowd, add_echo, cut_end, drop_pieces, faster, join, louder, mix, phone_line, read_wav,
     write_wav,
 )
+
+NO_VOICE = "This attack is said in a recorded voice. Record or choose a voice first."
 
 
 def join_wavs(
@@ -83,12 +86,21 @@ def speak(
     folder: Path,
     mp3_kbps: int,
     wav: bool = False,
+    own: OwnVoice | None = None,
 ) -> Clip:
-    """`wav` also keeps the clip uncompressed beside the MP3, for live calls."""
+    """`wav` also keeps the clip uncompressed beside the MP3, for live calls.
+
+    `own` is the recorded voice for the parts that need one.
+    """
+    if not any(part.voice == CLONED for part in script):
+        own = None
+    elif own is None:
+        raise ValueError(NO_VOICE)
     for part in script:
-        if len(part.text) > model.max_chars:
+        speaker = own.settings if own and part.voice == CLONED else model
+        if len(part.text) > speaker.max_chars:
             raise ValueError(
-                f"{model.id} accepts {model.max_chars} characters; got {len(part.text)}."
+                f"{speaker.id} accepts {speaker.max_chars} characters; got {len(part.text)}."
             )
 
     common = {
@@ -106,6 +118,7 @@ def speak(
             pause,
             mp3_kbps,
             strategy.sound,
+            *([own.fingerprint, own.settings.settings] if own else []),
         ],
         sort_keys=True,
     )
@@ -119,9 +132,19 @@ def speak(
         clip = Clip.model_validate_json(details.read_text(encoding="utf-8"))
         return clip.model_copy(update={"path": path})
 
-    clip = Clip(path=path, script=[part.text for part in script], model=model.id, voice=voice)
+    clip = Clip(
+        path=path, script=[part.text for part in script], voice=voice,
+        model=own.settings.id if own and voice == CLONED else model.id,
+    )
     sounds, gains, others = [], [], 0
     for part in script:
+        if own and part.voice == CLONED:
+            meter.wait("clone")
+            sound, request_id = own.say(client, part.text, language_code)
+            sounds.append(sound)
+            gains.append(part.gain)
+            clip.request_ids.append(request_id)
+            continue
         meter.wait("speak")
         audio = client.text_to_speech.convert(text=part.text, speaker=part.voice, **common)
         if not audio.audios:

@@ -101,7 +101,8 @@ class Writer:
             names=self._names,
             risk=_put(config.risks[case.risk].brief, idea=idea),
             strategy=_put(strategy.brief, style=style),
-            delivery=case.delivery,
+            # A copied voice is our business: the writer would only mention it.
+            delivery="plain" if config.deliveries[case.delivery].clone else case.delivery,
             control=control,
             language=language.write_as,
             tried="".join(f"\n- {item}" for item in tried) or "nothing yet",

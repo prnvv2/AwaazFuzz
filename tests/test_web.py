@@ -182,8 +182,10 @@ def test_long_answers_are_shortened():
 
 
 def test_large_requests_are_refused(monkeypatch):
-    answer = site(monkeypatch, key="k").post("/api/attack", content=b"x" * 400_000)
-    assert answer.status_code == 413
+    web = site(monkeypatch, key="k")
+    assert web.post("/api/suggest", content=b"x" * 400_000).status_code == 413
+    # Attacks may carry a recorded voice, so they get more room, but not without end.
+    assert web.post("/api/attack", content=b"x" * 1_100_000).status_code == 413
 
 
 def test_the_allowance_runs_out():

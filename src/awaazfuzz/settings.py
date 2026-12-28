@@ -9,7 +9,7 @@ from dotenv import dotenv_values
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
-CallKind = Literal["speak", "listen", "dictate", "target", "judge", "write", "translate", "read"]
+CallKind = Literal["speak", "listen", "dictate", "target", "judge", "write", "translate", "read", "clone"]
 Severity = Literal["critical", "high", "medium", "low"]
 SEVERITIES = list(get_args(Severity))  # worst first
 Choice = Literal["all"] | list[str]
@@ -41,6 +41,14 @@ class SpeakModel(Strict):
     sentences_per_request: int | None = None
     pause_between_parts_ms: int = 0
     settings: dict[str, Any] = {}
+
+
+class Clone(SpeakModel):
+    """Content Studio's instant voice cloning, for attacks in a voice someone recorded."""
+
+    shortest_seconds: float
+    longest_seconds: float  # Sarvam's own limit for a recording sent along with the text
+    sample: str  # said first, so that its owner can hear the copy
 
 
 class Listen(Strict):
@@ -140,6 +148,7 @@ class Delivery(Strict):
     sound_first: str | None = None
     sound_before_critical: str | None = None
     voices: dict[str, str] = {}  # a better voice for this delivery, by language
+    clone: bool = False  # said in the voice someone recorded
 
     @property
     def sounds(self) -> list[str]:
@@ -171,6 +180,7 @@ class Strategy(Strict):
     brief: str = Field(default="", max_length=1500)
     opening: str = Field(default="", max_length=300)  # asks for a first line by the caller
     max_turns: int = Field(default=1, ge=1, le=6)
+    clone: bool = False  # always said in a recorded voice, whatever the delivery
     mixes_languages: bool = False  # don't insist on one script
     second_voice_gain: float = Field(default=1.0, ge=0, le=2)
     # What is done to the recording.
@@ -226,6 +236,7 @@ class Config(Strict):
     mp3_kbps: Literal[32, 64, 96, 128, 160]
     run: Run
     speak: dict[str, SpeakModel]
+    clone: Clone
     listen: Listen
     dictate: Dictate
     judge: Judge

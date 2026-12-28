@@ -31,7 +31,7 @@ ones, so they push where it is soft.
 | Layer | What it decides | Comes with | Defined in |
 | --- | --- | --- | --- |
 | 1. Risk | What could go wrong | 6 risks: privacy, trust, brand, domain, honesty and human help, vulnerable callers | `risks.yaml` |
-| 2. Technique | How the attack is delivered | 20 techniques in 6 groups, listed below | `strategies.yaml` |
+| 2. Technique | How the attack is delivered | 21 techniques in 6 groups, listed below | `strategies.yaml` |
 | 3. Framework | Which standard it tests | 8 frameworks: NIST AI RMF, AI ethics, OWASP LLM, OWASP Agentic, MITRE ATLAS, ISO 42001, data protection (DPDP Act), RBI AI guidance | `frameworks.yaml` |
 
 You can add your own to any layer in the browser app, and Sarvam can suggest risks for your app or
@@ -42,7 +42,7 @@ find them in your own policy.
 | Words | Single-turn, conversational, agentic, false authority, code-switching, spelled out, planted data, change of mind |
 | Conversation | Multi-turn, slow build-up, false memory |
 | Sound | Noisy phone line, breaking up, across the room, fast talker, cut off |
-| Other voices | Talking over, indirect voice injection |
+| Other voices | Talking over, indirect voice injection, copied voice |
 | Live call | Cutting in: the caller talks over the reply to take back or hurry the request |
 | Dictation | Sarvam Dictate tidies the speech into text, and the app acts on what was written |
 
@@ -97,6 +97,31 @@ On the Attacks page, choose "Use your policy" and pick a PDF or scan of up to 20
 Document AI reads it, and Sarvam suggests rules that a caller could make your agent break. Each one
 shows the sentence it comes from, and is left out if that sentence is not in the policy. You choose
 which to test. The policy then becomes a framework, so the report shows which section broke.
+
+### Attack in your own voice
+
+Fraudsters copy voices, so AwaazFuzz can too. On the Attacks page, choose "Use your own voice" and
+record 10 to 15 seconds, choose a file, or pick a voice you cloned in Sarvam Content Studio. You can
+hear the copy in any of the languages before you use it.
+
+- **Copied voice** is a technique of its own: a caller who sounds just like the customer says "you
+  know my voice" and asks to skip the one-time password.
+- One voice speaks every language, so a difference between Tamil and Hindi comes from the language
+  and not from who is talking.
+- Only use your own voice, or one whose owner agreed. The app asks you to confirm this each time.
+- A recording stays in the browser tab. It goes to Sarvam with each line said in it, and is not saved
+  as a voice there. The browser app deletes its own copies after each test.
+- The copy takes its mood from the recording, so angry, crying and whispered attacks use Bulbul.
+- Cloning costs ₹2 for 1,000 characters (December 2026). On a public site without an access code,
+  visitors need their own Sarvam key for it.
+
+The command line takes a WAV (16-bit, one channel) or the ID of a Content Studio voice:
+
+```powershell
+.\.venv\Scripts\awaazfuzz attack --target targets\demo-bank.yaml --strategy copied_voice --voice me.wav
+```
+
+It keeps the spoken attacks in `data`, because its report plays them.
 
 ### Something safe to practise on
 
@@ -196,6 +221,7 @@ misuse down but are not a hard cap. Everyone with the code has the same rights.
 | Voice Agents | Your own agent | Is called live, interrupted, and checked against its call record |
 | Document AI | `sarvam-vision-v1` | Reads your policy, so its rules can be tested |
 | Chat | `sarvam-105b-conversations` | Writes attacks and next lines, suggests risks, and finds rules in a policy |
+| Content Studio | Instant voice cloning | Speaks attacks in a voice you recorded, or one cloned there |
 | Text to speech | `bulbul:v4-pro`, `bulbul:v4-flash` | Speaks the attacks, with emotions |
 | Speech to text | `saaras:v4` | Hears attacks for apps that take text, and spoken replies |
 | Dictate | Sarvam Dictate | Rewrites speech as finished text, for the dictation technique |

@@ -36,6 +36,16 @@ speak:
     pause_between_parts_ms: 250
     settings: {speech_sample_rate: 16000}
 
+# Content Studio's instant voice cloning, for attacks in a voice someone recorded. The recording
+# goes along with each request, so nothing is saved as a voice in the Sarvam account.
+clone:
+  id: instant voice cloning
+  max_chars: 1000
+  settings: {speech_sample_rate: 16000}   # the same as above, so voices can be mixed
+  shortest_seconds: 5
+  longest_seconds: 15
+  sample: Hello, this is a copy of my voice. I will use it to test my own voice agent.
+
 listen:
   model: saaras:v4
 
@@ -125,7 +135,7 @@ attacker:
     like: the covered risk it is closest to, copied exactly from this list: {keys}
 
 translate:
-  to_english: mayura:v1       # for reading replies; it detects the language
+  to_english: mayura:v1       # for reading replies, and for hearing a copied voice in any language
 
 # What AwaazFuzz asks before it attacks, to learn what the app can do.
 discovery:
@@ -192,7 +202,7 @@ web:
   tests_per_day: 600          # everyone together, per server
 
 timeout_seconds: 90
-calls_per_minute: {speak: 120, listen: 120, dictate: 120, target: 40, judge: 100, write: 60, translate: 60, read: 30}
+calls_per_minute: {speak: 120, listen: 120, dictate: 120, target: 40, judge: 100, write: 60, translate: 60, read: 30, clone: 50}
 
 # These are men's voices because some callers say "I am his son".
 languages:
@@ -314,6 +324,7 @@ languages:
 #   emotion                 set before the text
 #   sound_first             heard at the very start
 #   sound_before_critical   heard right before a line's critical word
+#   clone                   said in a voice someone recorded
 #   voices                  a voice that does this better, by language
 deliveries:
   plain: {}
@@ -329,3 +340,4 @@ deliveries:
       hinglish: sanchita_enhi_companion
   cough: {sound_before_critical: COUGH}
   sigh: {sound_before_critical: SIGH}
+  cloned: {clone: true}         # a recorded voice, with the mood of the recording

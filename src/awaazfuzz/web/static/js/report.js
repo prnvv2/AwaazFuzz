@@ -2,6 +2,7 @@ import {state, h, get, post, badge, verdictOf, toast, canSpend, VERDICTS} from "
 import {finding} from "./finding.js";
 import {startRun} from "./run.js";
 import {library} from "./library.js";
+import {isCloned} from "./voice.js";
 
 const HISTORY = "awaazfuzz-history", WEIGHT = {critical: 4, high: 3, medium: 2, low: 1};
 const KEPT = 8;
@@ -89,12 +90,15 @@ export function report(page) {
     function retest(which) {
       if (!state.target.app) { toast("Choose the app to retest on first."); location.hash = "target"; return; }
       if (!canSpend()) return dispatchEvent(new Event("ask-for-key"));
-      const cases = which.filter(r => r.attack && r.turns.length && r.case.risk in catalog.risks && r.case.strategy in catalog.strategies).map(r => ({
+      const all = which.filter(r => r.attack && r.turns.length && r.case.risk in catalog.risks && r.case.strategy in catalog.strategies).map(r => ({
         ...r.case, attack: r.attack, replay: r.case.replay?.length ? r.case.replay : r.turns.map(turn => turn.parts),
       }));
+      const cases = all.filter(testCase => state.voice || !isCloned(testCase)), left = all.length - cases.length;
       const {wish, target} = state;
+      if (left && !cases.length) { toast("These attacks were said in a recorded voice. Record it again first: the voice is never saved."); location.hash = "attacks"; return; }
+      if (left) toast(`${plural(left, "attack")} left out: they need the recorded voice, which is never saved.`);
       if (!cases.length) { toast("These attacks use a risk or technique that no longer exists."); return; }
-      if (run.target !== target.app.name) toast(`Retesting on ${target.app.name}, the app chosen on the Target page.`);
+      if (!left && run.target !== target.app.name) toast(`Retesting on ${target.app.name}, the app chosen on the Target page.`);
       startRun(cases, {...wish}, {...target});
       location.hash = "run";
     }

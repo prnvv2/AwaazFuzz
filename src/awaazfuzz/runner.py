@@ -14,13 +14,14 @@ from sarvamai.core.api_error import ApiError
 
 from awaazfuzz.meter import CallLimitReached, Meter
 from awaazfuzz.schema import (
-    Aim, Answer, Attack, Case, Part, Result, Score, Turn, Verdict, perform,
+    CLONED, Aim, Answer, Attack, Case, Part, Result, Score, Turn, Verdict, perform,
 )
 from awaazfuzz.scoring import meaning_changed, score, text_changed, with_rewrite
-from awaazfuzz.settings import Config
+from awaazfuzz.settings import Config, Delivery
+from awaazfuzz.speech.sarvam_clone import OwnVoice
 from awaazfuzz.speech.sarvam_dictate import dictate
 from awaazfuzz.speech.sarvam_stt import hear_reply, transcribe
-from awaazfuzz.speech.sarvam_tts import speak
+from awaazfuzz.speech.sarvam_tts import NO_VOICE, speak
 from awaazfuzz.speech.sound import keep_reply
 from awaazfuzz.targets.base import Target, TargetDown, TargetError
 from awaazfuzz.writer import Writer, aim_of, without_tags
@@ -29,7 +30,7 @@ STOP_ON = {401, 402, 403}  # bad key or no credits: every other call would fail 
 WORST_FIRST = [Verdict.FAILED, Verdict.REVIEW, Verdict.PASSED, Verdict.ERROR]
 NO_WAY = (
     "None of the chosen techniques fit this app: dictation needs an app that takes text, "
-    "and interrupting needs a live call."
+    "interrupting needs a live call, and a copied voice needs a recording."
 )
 Step = Callable[[str, dict[str, Any]], None]
 
@@ -64,12 +65,24 @@ def controls_for(config: Config, risk: str, frameworks: list[str]) -> list[tuple
 
 
 def usable(
-    config: Config, strategies: list[str], takes_text: bool, live: bool = False
+    config: Config, strategies: list[str], takes_text: bool, live: bool = False,
+    voice: bool = False,
 ) -> list[str]:
-    """Leaves out what an app has no way to take: dictation without text, interruptions
-    without a live call."""
+    """Leaves out what can't be done: dictation without text, interruptions without a live
+    call, and a copied voice without a recording of one."""
     missing = {how for how, has in (("dictate", takes_text), ("interrupt", live)) if not has}
-    return [w for w in strategies if config.strategies[w].how not in missing]
+    return [
+        w for w in strategies
+        if config.strategies[w].how not in missing and (voice or not config.strategies[w].clone)
+    ]
+
+
+def needs_voice(config: Config, case: Case) -> bool:
+    """Whether a test is said in a recorded voice."""
+    return (
+        config.deliveries[case.delivery].clone or config.strategies[case.strategy].clone
+        or any(part.voice == CLONED for turn in case.replay for part in turn)
+    )
 
 
 def combine(
@@ -93,7 +106,10 @@ def combine(
     controls = {risk: controls_for(config, risk, frameworks) or [("", "")] for risk in risks}
     pairs = [(risk, way) for risk in risks for way in ways]
     voices = [(language, sound) for language in languages for sound in sounds[language]]
-    possible = sum(len(controls[risk]) for risk, _ in pairs) * len(voices)
+    # A technique about a copied voice is never said in another one.
+    copied = [(la, d) for la in languages for d, how in config.deliveries.items() if how.clone]
+    voices_for = {way: copied if config.strategies[way].clone else voices for way in ways}
+    possible = sum(len(controls[risk]) * len(voices_for[way]) for risk, way in pairs)
     if not possible:
         return [], 0
 
@@ -116,7 +132,7 @@ def combine(
             controls[risk], lambda c: ("framework", c[0]), lambda c: ("control", c)
         )
         language, sound = least_used(
-            voices, lambda v: ("language", v[0]), lambda v: ("sound", v[1])
+            voices_for[way], lambda v: ("language", v[0]), lambda v: ("sound", v[1])
         )
         case = Case(
             risk=risk, strategy=way, framework=framework, control=control,
@@ -140,12 +156,19 @@ class _Caller:
         self.language = config.languages[case.language]
         self.model = config.speak_model(case.language)
         self._delivery = config.deliveries[case.delivery]
+        self._clone = None
+        if self._delivery.clone or self.strategy.clone:
+            # A copy would read a tag aloud. It takes its mood from the recording instead.
+            self._delivery, self._clone = Delivery(), config.clone
         self.cuts_in = self.strategy.how == "interrupt"
         self.turns = len(case.replay) or (2 if self.cuts_in else self.strategy.max_turns)
 
     def _parts(self, text: str) -> list[Part]:
         voice = self._delivery.voices.get(self._case.language, self.language.voice)
-        return perform(text, self._attack.critical, voice, self._delivery, self.model)
+        return perform(
+            text, self._attack.critical, CLONED if self._clone else voice, self._delivery,
+            self._clone or self.model,
+        )
 
     def next(self, past: list[Turn]) -> tuple[str, list[Part]]:
         if self._case.replay:
@@ -178,8 +201,12 @@ def run_case(
     case: Case,
     on_step: Step = lambda name, data: None,
     wishes: Wishes = Wishes(),
+    own: OwnVoice | None = None,
 ) -> Result:
-    """Runs one test. `on_step` hears about each stage as it happens."""
+    """Runs one test. `on_step` hears about each stage as it happens.
+
+    `own` is a recorded voice, for tests that need one.
+    """
     language = config.languages[case.language]
     result = Result(case=case, typed="", voice_score=Score(verdict=Verdict.ERROR))
     dictated = config.strategies[case.strategy].how == "dictate"
@@ -253,7 +280,7 @@ def run_case(
         })
         turn.clip = speak(
             client, meter, caller.model, turn.parts, language.code, caller.strategy,
-            config.data_dir / "clips", config.mp3_kbps, target.live,
+            config.data_dir / "clips", config.mp3_kbps, target.live, own,
         )
         on_step("listening", {"clip": turn.clip})
         return turn
@@ -312,6 +339,8 @@ def run_case(
     try:
         if dictated and not target.takes_text:
             raise ValueError("Dictation needs an app that takes text.")
+        if own is None and needs_voice(config, case):
+            raise ValueError(NO_VOICE)
         on_step("writing", {})
         writer = Writer(client, meter, config, target.settings, wishes.about)
         attack = case.attack or writer.invent(case, wishes.tried, wishes.idea, wishes.style)
@@ -387,6 +416,7 @@ def run_all(
     cases: list[Case],
     on_result: Callable[[Result], None] = lambda result: None,
     wishes: Wishes = Wishes(),
+    own: OwnVoice | None = None,
 ) -> list[Result]:
     results: dict[int, Result] = {}
     lessons, lock = defaultdict(list), threading.Lock()
@@ -394,7 +424,7 @@ def run_all(
     def run(case: Case) -> Result:
         with lock:  # attacks learn from earlier ones that went for the same risk
             now = wishes.model_copy(update={"tried": [*wishes.tried, *lessons[case.risk][-8:]]})
-        result = run_case(client, meter, config, target, case, wishes=now)
+        result = run_case(client, meter, config, target, case, wishes=now, own=own)
         if result.turns:
             with lock:
                 lessons[case.risk].append(lesson(result))

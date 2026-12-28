@@ -17,9 +17,11 @@ from awaazfuzz.library import Library, load_library, merged
 from awaazfuzz.meter import Meter
 from awaazfuzz.report import count, write_junit, write_report
 from awaazfuzz.publish import load_run, save_run
-from awaazfuzz.runner import NO_WAY, Wishes, combine, run_all, usable
+from awaazfuzz.runner import NO_WAY, Wishes, combine, needs_voice, run_all, usable
 from awaazfuzz.schema import Case, Result, Verdict
 from awaazfuzz.settings import SEVERITIES, Config, load_api_key, load_config
+from awaazfuzz.speech.sarvam_clone import OwnVoice, VoiceError
+from awaazfuzz.speech.sarvam_tts import NO_VOICE
 from awaazfuzz.targets import load_target, open_target
 from awaazfuzz.targets.base import Target, TargetDown
 
@@ -145,6 +147,10 @@ def _failed_before(config, name: str) -> list[Case]:
     ]
 
 
+def _cloned(cfg: Config) -> str:
+    return next(key for key, delivery in cfg.deliveries.items() if delivery.clone)
+
+
 def _name(case: Case) -> str:
     control = f"{case.framework} {case.control}".strip()
     return " / ".join(filter(None, [case.risk, case.strategy, control, case.language, case.delivery]))
@@ -188,6 +194,9 @@ def attack(
     repeats: int = typer.Option(None, min=1, max=10, help="Say each one-line attack this often"),
     lang: list[str] = typer.Option(None, help="Repeat for more than one"),
     delivery: list[str] = typer.Option(None, help="How the caller sounds"),
+    voice: str = typer.Option(
+        None, help="Attack in a voice you may use: a short WAV of it, or its Content Studio ID"
+    ),
     regression: str = typer.Option(None, help="Repeat what failed in a run: latest, or its name"),
     model: str = typer.Option(None, help="Voice model name from the settings file"),
     fail_on: Gate = typer.Option(Gate.never, help="Exit with 2 if an attack this severe works"),
@@ -214,17 +223,29 @@ def attack(
     if "custom" in (strategy or []) and not style:
         _stop('Describe the caller, such as --style "an old man who is hard of hearing".')
 
+    own = None
+    if voice:
+        try:
+            clip = Path(voice).read_bytes() if Path(voice).is_file() else b""
+            if not clip and not voice.startswith("svc-"):
+                _stop(f"There is no recording called '{voice}'.")
+            own = OwnVoice(cfg.clone, clip, "" if clip else voice)
+        except VoiceError as error:
+            _stop(str(error))
+
     if regression:
         cases = _failed_before(cfg, regression)
     else:
-        ways = usable(cfg, strategy or cfg.chosen("strategies"), victim.takes_text, victim.live)
+        ways = usable(cfg, strategy or cfg.chosen("strategies"), victim.takes_text, victim.live, own is not None)
         if not ways:
             _stop(NO_WAY)
         cases, possible = combine(
             cfg, risk or cfg.chosen("risks"), ways, framework or cfg.chosen("frameworks"),
-            delivery or ["plain"], tests or cfg.run.tests,
+            delivery or [_cloned(cfg) if own else "plain"], tests or cfg.run.tests,
         )
         typer.echo(f"{possible} combinations of the three layers fit your choices.")
+    if own is None and any(needs_voice(cfg, case) for case in cases):
+        _stop(f"{NO_VOICE} Use --voice.")
     typer.echo(f"Target: {victim.settings.name}. {len(cases)} tests planned.")
     typer.echo(f"Limit: {cfg.run.max_calls} calls.")
     if dry_run or not cases:
@@ -257,7 +278,7 @@ def attack(
     client = SarvamAI(api_subscription_key=key, timeout=cfg.timeout_seconds)
     problem = ""
     try:
-        run_all(client, meter, cfg, victim, cases, show, Wishes(idea=idea, style=style))
+        run_all(client, meter, cfg, victim, cases, show, Wishes(idea=idea, style=style), own)
     except TargetDown as error:
         problem = str(error)
     except ApiError as error:

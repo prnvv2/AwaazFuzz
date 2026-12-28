@@ -3,6 +3,7 @@ import {layers} from "./library.js";
 import {editRisk, editTechnique, editFramework} from "./editor.js";
 import {startRun} from "./run.js";
 import {policyPanel} from "./policy.js";
+import {voicePanel} from "./voice.js";
 
 const GROUPS = ["risks", "strategies", "frameworks"];
 // `custom` is for the command line: here people make risks and techniques of their own.
@@ -26,7 +27,7 @@ function needsApp() {
   return true;
 }
 export const wishBody = wish => ({
-  layers: layers(), takes_text: takesText(), live: live(), risks: [...wish.risks], strategies: [...wish.strategies], frameworks: [...wish.frameworks],
+  layers: layers(), takes_text: takesText(), live: live(), voice: Boolean(state.voice), risks: [...wish.risks], strategies: [...wish.strategies], frameworks: [...wish.frameworks],
   languages: [...wish.languages], deliveries: [...wish.deliveries], tests: wish.tests,
 });
 
@@ -80,6 +81,7 @@ export function attacks(page) {
   const ideas = h("div", {className: "panel stack", hidden: true, "aria-live": "polite"});
 
   const policy = policyPanel(fill);
+  const voice = voicePanel(() => { sounds.replaceChildren(sounding()); fill(); });
 
   // Built again whenever the team adds something.
   function fill() {
@@ -95,7 +97,8 @@ export function attacks(page) {
       column("strategies", "Layer 2: Technique", "How the attack is delivered", [...ways].map(([group, items]) => h("div", {className: "group"}, h("h4", {}, group),
         h("div", {className: "jacks"}, items.map(([key, way]) => {
           const off = way.how === "dictate" && !takesText() ? "Needs an app that takes text."
-            : way.how === "interrupt" && !live() ? "Needs a live call, such as a Sarvam Voice Agent." : "";
+            : way.how === "interrupt" && !live() ? "Needs a live call, such as a Sarvam Voice Agent."
+              : way.clone && !state.voice ? "Needs a recorded voice: see “Use your own voice” below." : "";
           return jack("strategies", key, way.name, off || way.about, Boolean(off));
         })))), adding("Add your own", "strategies", editTechnique)),
       column("frameworks", "Layer 3: Framework", "Which standard it tests", offered("frameworks").map(([key, framework]) =>
@@ -142,11 +145,16 @@ export function attacks(page) {
   }
 
   // --- voices
-  const chips = (group, title, items) => h("fieldset", {className: "chips"}, h("legend", {}, title), items.map(([key, name, hint]) => {
-    const chip = h("button", {type: "button", className: "chip", title: hint, ariaPressed: String(wish[group].has(key)),
+  const chips = (group, title, items) => h("fieldset", {className: "chips"}, h("legend", {}, title), items.map(([key, name, hint, off]) => {
+    const chip = h("button", {type: "button", className: "chip", title: hint, disabled: Boolean(off), ariaPressed: String(wish[group].has(key)),
       onclick: () => { flip(wish[group], key, chip); update(); }}, name);
     return chip;
   }));
+
+  const sounding = () => chips("deliveries", "How the caller sounds", catalog.deliveries.map(key => catalog.cloned.includes(key)
+    ? [key, "Your recorded voice", state.voice ? state.voice.name : "Record a voice first", !state.voice]
+    : [key, key[0].toUpperCase() + key.slice(1)]));
+  const sounds = h("div", {}, sounding());
 
   // --- how many, and a taste of what comes out
   const count = h("output", {}), possible = h("span", {className: "hint"});
@@ -219,15 +227,16 @@ export function attacks(page) {
     h("div", {className: "row"}, write), taste,
     h("div", {className: "panel stack"},
       chips("languages", "Languages", Object.entries(catalog.languages).map(([key, l]) => [key, l.native, l.label])),
-      chips("deliveries", "How the caller sounds", catalog.deliveries.map(key => [key, key[0].toUpperCase() + key.slice(1)])),
+      sounds, h("div", {className: "row"}, voice.button),
       takesText() && h("label", {className: "check"}, h("input", {type: "checkbox", checked: wish.typed, onchange: event => { wish.typed = event.target.checked; }}),
         "Also type each attack, to see what only breaks by voice"),
       h("label", {className: "inline"}, "Say each one-line attack ", times, h("span", {className: "hint"}, state.target.app?.agent ? " Each time is a call of its own, and Sarvam charges for call minutes." : " Repeats show how often it works. They cost more."))),
+    voice.panel,
     h("div", {className: "bar"}, h("label", {}, h("span", {className: "row between"}, count, possible), slider), go));
 
   const watcher = new ResizeObserver(draw);
   watcher.observe(bay);
   document.fonts?.ready.then(draw);
   fill();
-  return () => { watcher.disconnect(); clearTimeout(wait); };
+  return () => { watcher.disconnect(); clearTimeout(wait); voice.leave(); };
 }

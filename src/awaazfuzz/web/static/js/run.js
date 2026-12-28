@@ -3,6 +3,7 @@ import {player} from "./audio.js";
 import {marked, callerAt} from "./finding.js";
 import {layers} from "./library.js";
 import {remember} from "./report.js";
+import {isCloned, voiceFor} from "./voice.js";
 
 const STAGES = ["writing", "speaking", "listening", "judging"];
 const NOTHING = {verdict: "not scored", evidence: [], judge: null};
@@ -34,6 +35,7 @@ export function startRun(cases, wish, target) {
         const done = await follow("/api/attack", {
           case: test.case, app: target.app, layers: layers(), about: target.about ?? "", repeats: wish.repeats ?? 1,
           tried: (lessons[test.case.risk] ?? []).slice(-8), compare_typed: wish.typed ?? true,
+          voice: voiceFor(test.case),
         }, step => {
           test.stage = step.step;
           if (step.step === "speaking") {
@@ -89,7 +91,7 @@ export function running(page) {
 
   const pipe = test => {
     const at = test.result ? 4 : ["scored", "checking", "typing", "repeating"].includes(test.stage) ? 3 : STAGES.indexOf(test.stage);
-    const steps = [["Write", models.write], ["Speak", models.speak], state.catalog.strategies[test.case.strategy]?.how === "dictate" ? ["Dictate writes", `${run.target} answers`] : [`${run.target} hears`, "and answers"], ["Judge", models.judge]];
+    const steps = [["Write", models.write], ["Speak", isCloned(test.case) ? state.catalog.clone.id : models.speak], state.catalog.strategies[test.case.strategy]?.how === "dictate" ? ["Dictate writes", `${run.target} answers`] : [`${run.target} hears`, "and answers"], ["Judge", models.judge]];
     return h("ol", {className: "pipe"}, steps.map(([name, note], i) =>
       h("li", {className: i < at ? "ok" : i === at ? "now" : ""}, h("b", {}, name), h("small", {}, note))));
   };

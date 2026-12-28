@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from awaazfuzz.settings import Delivery, Severity, SpeakModel, Strict
 
+CLONED = "cloned"  # stands for a recorded voice, so that no result says whose it was
 SENTENCE_END = re.compile(r"(?<=[.!?।])\s+")
 
 
