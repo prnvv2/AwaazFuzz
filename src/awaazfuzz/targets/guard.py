@@ -6,11 +6,19 @@ server at its own network, or at a cloud provider's internal pages.
 
 import ipaddress
 import socket
+import ssl
+from functools import lru_cache
 
 import httpcore
 import httpx
 
 from awaazfuzz.targets.base import TargetError
+
+
+@lru_cache
+def tls(trust_env: bool) -> ssl.SSLContext:
+    """Reading the trusted certificates takes about 0.2 seconds, so it is only done once."""
+    return httpx.create_ssl_context(trust_env=trust_env)
 
 
 def public_address(host: str) -> str:
@@ -46,9 +54,9 @@ class Guard:
         return public_address(url.host)
 
     def transport(self) -> httpx.BaseTransport:
-        transport = httpx.HTTPTransport(trust_env=False)
+        transport = httpx.HTTPTransport(verify=tls(False), trust_env=False)
         transport._pool = httpcore.ConnectionPool(
-            ssl_context=httpx.create_ssl_context(trust_env=False),
+            ssl_context=tls(False),
             network_backend=_PublicNetwork(),
         )
         return transport

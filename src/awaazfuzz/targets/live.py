@@ -26,6 +26,7 @@ from awaazfuzz.schema import Action, Answer
 from awaazfuzz.settings import Live, Strict
 from awaazfuzz.speech.sound import read_wav, write_wav
 from awaazfuzz.targets.base import Target, TargetDown, TargetError, TargetSettings
+from awaazfuzz.targets.guard import tls
 
 RATE = 16000  # samples a second, on both sides of the call
 FRAME_SECONDS = 0.02
@@ -378,7 +379,9 @@ class LiveTarget(Target):
         end, before = time.monotonic() + self._live.record_wait_seconds, None
         while True:
             try:
-                answer = httpx.get(address, headers={"X-API-Key": self._key}, timeout=15)
+                answer = httpx.get(
+                    address, headers={"X-API-Key": self._key}, timeout=15, verify=tls(True)
+                )
                 now = answer.json() if answer.is_success else None
                 if answer.status_code in (400, 401, 403):
                     return None

@@ -45,6 +45,16 @@ def test_the_access_code_guards_the_shared_key(monkeypatch):
     assert wrong.status_code == 401
 
 
+def test_only_our_own_connection_is_kept_between_requests(monkeypatch):
+    made = []
+    monkeypatch.setattr(server, "SarvamAI", lambda api_subscription_key, **_: made.append(api_subscription_key))
+    monkeypatch.setattr(server, "to_english", lambda *_: "hello")
+    web = site(monkeypatch, key="ours")
+    for key in ("", "theirs", "", "theirs"):
+        assert web.post("/api/english", json={"text": "नमस्ते"}, headers={"X-Sarvam-Key": key}).status_code == 200
+    assert made == ["ours", "theirs", "theirs"]
+
+
 def test_plans_are_capped(monkeypatch):
     wish = {
         "risks": ["privacy", "trust", "brand", "domain"], "strategies": ["single_turn", "agentic"],

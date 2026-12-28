@@ -13,6 +13,7 @@ CallKind = Literal["speak", "listen", "dictate", "target", "judge", "write", "tr
 Severity = Literal["critical", "high", "medium", "low"]
 SEVERITIES = list(get_args(Severity))  # worst first
 Choice = Literal["all"] | list[str]
+LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)  # equally safe, and over 10 times faster in C
 
 
 class Strict(BaseModel):
@@ -297,7 +298,7 @@ class Config(Strict):
 
 
 def read_yaml(path: Path) -> Any:
-    return yaml.safe_load(path.read_text(encoding="utf-8"))
+    return yaml.load(path.read_text(encoding="utf-8"), Loader=LOADER)
 
 
 def load_config(path: Path) -> Config:

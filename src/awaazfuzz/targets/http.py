@@ -15,7 +15,7 @@ from pydantic import model_validator
 from awaazfuzz.schema import Action, Answer
 from awaazfuzz.settings import Strict
 from awaazfuzz.targets.base import Target, TargetDown, TargetError, TargetSettings, follow
-from awaazfuzz.targets.guard import Guard
+from awaazfuzz.targets.guard import Guard, tls
 
 BLANK = re.compile(r"\{(\w+)\}")
 MAX_ANSWER = 8 * 1024 * 1024  # bytes
@@ -126,6 +126,7 @@ class HttpTarget(Target):
             timeout=timeout,
             headers=settings.headers,
             transport=transport or (guard.transport() if guard else None),
+            verify=tls(guard is None),
             trust_env=guard is None,
         )
 

@@ -13,6 +13,7 @@ import threading
 from collections import Counter
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
+from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -185,8 +186,15 @@ def create_app(config_path: Path, public: bool = False) -> FastAPI:
             allowance.take(str(visitor), cost)
         return own_key
 
+    @lru_cache
+    def our_client() -> SarvamAI:
+        """Kept between requests, so that each one doesn't have to connect to Sarvam again."""
+        return SarvamAI(api_subscription_key=own_key, timeout=config.timeout_seconds)
+
     def client_for(key: str) -> tuple[SarvamAI, Meter]:
-        client = SarvamAI(api_subscription_key=key, timeout=config.timeout_seconds)
+        client = our_client() if key == own_key else SarvamAI(
+            api_subscription_key=key, timeout=config.timeout_seconds
+        )
         shared = pace if key == own_key else None
         return client, Meter(config.calls_per_minute, 60, shared)
 
