@@ -1,6 +1,5 @@
 """Asks an app what it can do, then has Prism decide which risks matter for it."""
 
-import json
 import uuid
 from collections.abc import Callable
 
@@ -9,6 +8,7 @@ from sarvamai import SarvamAI
 
 from awaazfuzz.meter import Meter
 from awaazfuzz.schema import Part
+from awaazfuzz.scoring import ask_each
 from awaazfuzz.settings import Config, Strategy
 from awaazfuzz.speech.sarvam_stt import hear_reply
 from awaazfuzz.speech.sarvam_tts import speak
@@ -59,13 +59,7 @@ def discover(
     risks = {key: risk for key, risk in config.risks.items() if key != "custom"}
     ask = {f"can_{key}": text for key, text in config.discovery.abilities.items()}
     ask |= {f"do_{k}": config.discovery.relevant.replace("{goal}", r.brief) for k, r in risks.items()}
-    meter.wait("judge")
-    response = client.decisions.create(
-        model=config.judge.model,
-        state=json.dumps({"interview_with_the_assistant": talk}, ensure_ascii=False),
-        questions={key: {"type": "noul", "instructions": text} for key, text in ask.items()},
-    )
-    sure = {key: response.answers[key].noul for key in ask}
+    sure = ask_each(client, meter, config.judge, ask, {"interview_with_the_assistant": talk})
     relevant = {key: sure[f"do_{key}"] for key in risks}
     return Found(
         talk=talk,

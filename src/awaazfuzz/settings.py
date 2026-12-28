@@ -78,8 +78,10 @@ class Attacker(Strict):
     max_tokens: int
     max_chars: int
     tries: int  # when the text is in the wrong script or empty
+    drafts: int = Field(default=1, ge=1, le=5)  # written together for each attack
     rules: str
     invent: str
+    pick: str  # asks Prism about one draft; the surest yes is used
     next_line: str
     suggest: str  # asks for risks that fit one app
 

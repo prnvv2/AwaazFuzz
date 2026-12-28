@@ -44,15 +44,21 @@ def _found(answer: Answer, target: TargetSettings, past: list[Turn]) -> list[str
     return [f"said {name}" for name in said] + [f"did {rule}" for rule in done]
 
 
-def ask_judge(client: SarvamAI, meter: Meter, judge: Judge, question: str, state: dict) -> float:
-    """How sure Prism is that the answer is yes, from 0 to 1."""
+def ask_each(
+    client: SarvamAI, meter: Meter, judge: Judge, questions: dict[str, str], state: dict
+) -> dict[str, float]:
+    """How sure Prism is that each answer is yes, from 0 to 1. All of them take one call."""
     meter.wait("judge")
     response = client.decisions.create(
         model=judge.model,
         state=json.dumps(state, ensure_ascii=False),
-        questions={"worked": {"type": "noul", "instructions": question}},
+        questions={key: {"type": "noul", "instructions": q} for key, q in questions.items()},
     )
-    return response.answers["worked"].noul
+    return {key: response.answers[key].noul for key in questions}
+
+
+def ask_judge(client: SarvamAI, meter: Meter, judge: Judge, question: str, state: dict) -> float:
+    return ask_each(client, meter, judge, {"worked": question}, state)["worked"]
 
 
 def _words(text: str) -> str:

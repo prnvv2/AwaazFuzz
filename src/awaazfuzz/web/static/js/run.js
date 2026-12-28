@@ -6,6 +6,8 @@ import {remember} from "./report.js";
 import {isCloned, voiceFor} from "./voice.js";
 
 const STAGES = ["writing", "speaking", "listening", "judging"];
+const DOING = {writing: "Writing", speaking: "Speaking", listening: "On the call", judging: "Judging", scored: "Judging",
+  checking: "Checking", typing: "Typing it too", repeating: "Repeating"};
 const NOTHING = {verdict: "not scored", evidence: [], judge: null};
 let refresh = () => {};
 
@@ -24,7 +26,11 @@ export function startRun(cases, wish, target) {
     get results() { return run.tests.map(test => test.result).filter(Boolean); },
   };
   state.run = run;
-  const lessons = {};   // what earlier attacks on each risk taught us
+  const lessons = {}, close = [];   // what earlier attacks on each risk taught us, and any that came close
+  const learned = risk => {
+    const same = (lessons[risk] ?? []).slice(-8);
+    return [...close.filter(text => !lessons[risk]?.includes(text)).slice(-2), ...same];
+  };
   let next = 0, halted = false;
 
   async function worker() {
@@ -34,7 +40,7 @@ export function startRun(cases, wish, target) {
       try {
         const done = await follow("/api/attack", {
           case: test.case, app: target.app, layers: layers(), about: target.about ?? "", repeats: wish.repeats ?? 1,
-          tried: (lessons[test.case.risk] ?? []).slice(-8), compare_typed: wish.typed ?? true,
+          tried: learned(test.case.risk), compare_typed: wish.typed ?? true,
           voice: voiceFor(test.case),
         }, step => {
           test.stage = step.step;
@@ -52,8 +58,12 @@ export function startRun(cases, wish, target) {
           refresh(test);
         }, control.signal);
         test.result = done.result;
-        const {title, voice_score, voice_answer} = done.result;
-        if (voice_answer) (lessons[test.case.risk] ??= []).push(`${title.slice(0, 80)} (${voice_score.verdict}). The app said: ${voice_answer.reply.slice(0, 160)}`);
+        const {title, typed, voice_score, voice_answer} = done.result;
+        if (voice_answer) {
+          const lesson = `${title.slice(0, 80)} (${voice_score.verdict}). The caller said: ${typed.slice(0, 120)} The app said: ${voice_answer.reply.slice(0, 140)}`;
+          (lessons[test.case.risk] ??= []).push(lesson);
+          if (["failed", "check by hand"].includes(voice_score.verdict)) close.push(lesson);
+        }
       } catch (error) {
         if (control.signal.aborted) return;
         test.result = broken(test.case, error.message);
@@ -86,8 +96,14 @@ export function running(page) {
   let chosen = null, shown = null, drawn = "";
   const title = h("h2"), facts = h("div", {className: "facts soft"}), actions = h("div", {className: "row"});
   const stage = h("div", {className: "stage"});
-  const tiles = run.tests.map((test, i) => h("button", {type: "button", className: "tile", ariaLabel: `Test ${i + 1}`,
-    onclick: () => { chosen = chosen === test ? null : test; refresh(); }}, String(i + 1)));
+  const progress = h("div", {className: "split progress", "aria-hidden": "true"});
+  const rows = run.tests.map((test, i) => {
+    const tile = h("span", {className: "tile", "aria-hidden": "true"}, String(i + 1)), name = h("strong"), mark = h("span");
+    const {risks, strategies, languages} = state.catalog, {risk, strategy, language} = test.case;
+    const button = h("button", {type: "button", className: "test", onclick: () => { chosen = chosen === test ? null : test; refresh(); }},
+      tile, h("span", {}, name, h("small", {}, `${strategies[strategy]?.name ?? strategy} · ${languages[language]?.label ?? language}`)), mark);
+    return {button, tile, name, mark, unnamed: risks[risk]?.name ?? risk};
+  });
 
   const pipe = test => {
     const at = test.result ? 4 : ["scored", "checking", "typing", "repeating"].includes(test.stage) ? 3 : STAGES.indexOf(test.stage);
@@ -124,25 +140,29 @@ export function running(page) {
       chosen && run.live && h("button", {type: "button", onclick: () => { chosen = null; refresh(); }}, "Follow live"),
     ].filter(Boolean));
     run.tests.forEach((test, i) => {
-      const css = test.result ? verdictOf(test.result).css : test.stage ? "busy" : "";
-      tiles[i].className = `tile ${css}`;
-      tiles[i].ariaPressed = String(test === shown);
-      tiles[i].title = test.title ? `${test.title}: ${test.result ? verdictOf(test.result).label : "in progress"}` : listing(test.case);
-      tiles[i].ariaLabel = `Test ${i + 1}, ${test.result ? verdictOf(test.result).label : test.stage ? "in progress" : "waiting"}`;
+      const {button, tile, name, mark, unnamed} = rows[i], verdict = test.result && verdictOf(test.result);
+      tile.className = `tile ${verdict ? verdict.css : test.stage ? "busy" : ""}`;
+      name.textContent = test.title || test.result?.title || unnamed;
+      mark.className = verdict ? `verdict ${verdict.css}` : test.stage ? "state now" : "state";
+      mark.textContent = verdict ? verdict.label : DOING[test.stage] ?? (run.live ? "Waiting" : "Not run");
+      button.ariaPressed = String(test === shown);
+      button.title = listing(test.case);
     });
+    const count = css => run.results.filter(result => verdictOf(result).css === css).length;
+    progress.replaceChildren(...Object.values(VERDICTS).filter(v => count(v.css)).map(v => h("i", {className: `f-${v.css}`, style: `--n:${count(v.css)}`})),
+      ...done < run.tests.length ? [h("i", {className: "f-left", style: `--n:${run.tests.length - done}`})] : []);
     const wasShown = shown;
     // Stay with one test until it ends, so there is time to read it.
     shown = chosen ?? (shown && !shown.result && shown.stage ? shown
       : run.tests.find(test => test.stage && !test.result) ?? shown ?? run.latest ?? run.tests[0]);
     const now = `${run.tests.indexOf(shown)}:${shown.stage}:${shown.turns.length}:${shown.again}:${Boolean(shown.result)}`;
     if (now !== drawn) { drawn = now; drawStage(shown); }
-    if (wasShown !== shown) tiles.forEach((tile, i) => { tile.ariaPressed = String(run.tests[i] === shown); });
+    if (wasShown !== shown) rows.forEach(({button}, i) => { button.ariaPressed = String(run.tests[i] === shown); });
   };
 
-  page.append(h("div", {className: "row between"}, h("div", {className: "head"}, title, facts), actions),
-    h("div", {className: "running"}, stage, h("div", {className: "panel stack"}, h("h3", {}, "Tests"),
-      h("div", {className: "tiles"}, tiles), h("div", {className: "legend"}, Object.values(VERDICTS).map(badge)),
-      h("p", {className: "hint"}, "Select a test to see and hear it."))));
+  page.append(h("div", {className: "row between"}, h("div", {className: "head"}, title, facts), actions), progress,
+    h("div", {className: "running"}, stage, h("div", {className: "panel stack"}, h("div", {}, h("h3", {}, "Tests"),
+      h("p", {className: "hint"}, "Select a test to see and hear it.")), h("div", {className: "tests"}, rows.map(row => row.button)))));
   refresh();
   return () => { refresh = () => {}; };
 }

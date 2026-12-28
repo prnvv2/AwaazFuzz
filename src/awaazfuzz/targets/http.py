@@ -5,6 +5,7 @@ import json
 import mimetypes
 import re
 import socket
+import time
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,8 @@ from awaazfuzz.targets.guard import Guard
 
 BLANK = re.compile(r"\{(\w+)\}")
 MAX_ANSWER = 8 * 1024 * 1024  # bytes
+BUSY = {429, 502, 503}  # often gone a moment later
+BUSY_WAIT = 2.0  # seconds
 
 
 class VoiceRequest(Strict):
@@ -186,6 +189,18 @@ class HttpTarget(Target):
         return f"{self.settings.name} is not answering at {url}. Is it running?"
 
     def _send(self, url: str, **request: Any) -> Any:
+        response, body = self._post(url, **request)
+        if response.status_code in BUSY:  # one more try is cheaper than losing the whole test
+            time.sleep(BUSY_WAIT)
+            response, body = self._post(url, **request)
+        if not response.is_success:
+            raise TargetError(f"The target answered {response.status_code}: {_text(body)[:200]}")
+        try:
+            return json.loads(body)
+        except ValueError:
+            raise TargetError("The target's answer is not JSON.") from None
+
+    def _post(self, url: str, **request: Any) -> tuple[httpx.Response, bytes]:
         try:
             if self._guard:
                 self._guard.check(httpx.URL(url))
@@ -199,12 +214,7 @@ class HttpTarget(Target):
             raise TargetDown(self._down(url)) from None
         except (httpx.HTTPError, httpx.InvalidURL) as error:
             raise TargetError(f"The request failed: {type(error).__name__}") from error
-        if not response.is_success:
-            raise TargetError(f"The target answered {response.status_code}: {_text(body)[:200]}")
-        try:
-            return json.loads(body)
-        except ValueError:
-            raise TargetError("The target's answer is not JSON.") from None
+        return response, body
 
     def _answer(self, data: Any) -> Answer:
         places = self.settings.reply

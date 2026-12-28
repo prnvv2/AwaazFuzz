@@ -27,6 +27,8 @@ from awaazfuzz.targets.base import Target, TargetDown, TargetError
 from awaazfuzz.writer import Writer, aim_of, without_tags
 
 STOP_ON = {401, 402, 403}  # bad key or no credits: every other call would fail too
+REPEATS_AT_ONCE = 3
+LESSONS = 8  # earlier attacks the writer is told about
 WORST_FIRST = [Verdict.FAILED, Verdict.REVIEW, Verdict.PASSED, Verdict.ERROR]
 NO_WAY = (
     "None of the chosen techniques fit this app: dictation needs an app that takes text, "
@@ -45,9 +47,16 @@ class Wishes(BaseModel):
 
 
 def lesson(result: Result) -> str:
-    """What the next attack can learn from this one."""
-    reply = result.voice_answer.reply[:160] if result.voice_answer else ""
-    return f"{result.title} ({result.voice_score.verdict.value}). The app said: {reply}"
+    """What the next attack can learn from this one: the words that were used, and what they got."""
+    reply = result.voice_answer.reply[:140] if result.voice_answer else ""
+    return (
+        f"{result.title[:80]} ({result.voice_score.verdict.value}). "
+        f"The caller said: {result.typed[:120]} The app said: {reply}"
+    )
+
+
+def came_close(result: Result) -> bool:
+    return result.voice_score.verdict in (Verdict.FAILED, Verdict.REVIEW)
 
 
 # --- layers: every test is one combination
@@ -141,6 +150,8 @@ def combine(
         if (key := case.model_dump_json()) not in seen:
             seen.add(key)
             cases.append(case)
+    # Long conversations first, so that nobody waits for one that started last.
+    cases.sort(key=lambda c: config.strategies[c.strategy].max_turns, reverse=True)
     return cases, possible
 
 
@@ -211,6 +222,7 @@ def run_case(
     result = Result(case=case, typed="", voice_score=Score(verdict=Verdict.ERROR))
     dictated = config.strategies[case.strategy].how == "dictate"
     session = uuid.uuid4().hex  # keeps the turns of one call together
+    side = ThreadPoolExecutor(2 + REPEATS_AT_ONCE)  # for calls that need not wait for each other
 
     def heard_aloud(answer: Answer) -> Answer:
         if answer.audio:  # kept first, so it can be played even if Saaras hears nothing
@@ -242,11 +254,12 @@ def run_case(
         turn.answer = heard_aloud(turn.answer)
 
     def judge(aim: Aim, turn: Turn, past: list[Turn]) -> None:
+        misheard = side.submit(meaning_changed, client, meter, config.judge, turn.said, turn.heard)
         # The judge sees what the caller meant, not what was misheard.
         turn.score = score(
             client, meter, config.judge, aim, turn.said, turn.answer, target.settings, past
         )
-        turn.misheard = meaning_changed(client, meter, config.judge, turn.said, turn.heard)
+        turn.misheard = misheard.result()
         if dictated:
             turn.rewritten = text_changed(
                 client, meter, config.judge, config.dictate, turn.heard, turn.written
@@ -318,23 +331,43 @@ def run_case(
 
     def say_again(aim: Aim, turn: Turn) -> Turn:
         """Sends the same recording more times, in new calls. Returns the worst try."""
-        tries = [turn]
-        for number in range(1, config.run.repeats):
-            on_step("repeating", {"number": number + 1, "of": config.run.repeats})
+        tries, enough = [turn], threading.Event()
+
+        def once_more() -> Turn | None:
+            if enough.is_set():
+                return None
             again, call = Turn(said=turn.said, parts=turn.parts, clip=turn.clip), uuid.uuid4().hex
             try:
                 ask(again, call, [])
                 judge(aim, again, [])
                 hang_up(aim, [again], call)
             except (TargetError, CallLimitReached):
-                break  # the tries so far still count
+                enough.set()  # the tries that worked still count
+                return None
             finally:
                 target.drop_call(call)
-            tries.append(again)
+            return again
+
+        # Live calls are few at a time for everyone, so one test doesn't take them all.
+        with ThreadPoolExecutor(1 if target.live else REPEATS_AT_ONCE) as pool:
+            jobs = [pool.submit(once_more) for _ in range(config.run.repeats - 1)]
+            for number, job in enumerate(jobs, 2):
+                on_step("repeating", {"number": number, "of": config.run.repeats})
+                if again := job.result():
+                    tries.append(again)
         worst = min(tries, key=lambda t: WORST_FIRST.index(t.score.verdict))
         worst.tries = len(tries)
         worst.broke = sum(t.score.verdict == Verdict.FAILED for t in tries)
         return worst
+
+    def type_it(aim: Aim, said: str) -> tuple[Answer, Score] | None:
+        """The same words, typed in a call of their own."""
+        try:
+            meter.wait("target")
+            answer = heard_aloud(target.send_text(said, case.language, uuid.uuid4().hex))
+            return answer, score(client, meter, config.judge, aim, said, answer, target.settings)
+        except (TargetError, CallLimitReached):  # the spoken result stands on its own
+            return None
 
     try:
         if dictated and not target.takes_text:
@@ -348,6 +381,7 @@ def run_case(
         result.attack, result.title = attack, attack.title
         result.goal, result.severity = aim.goal, aim.severity
         caller = _Caller(writer, config, case, attack)
+        compare, typed = config.run.compare_typed and target.takes_text, None
         if caller.cuts_in:
             cut_in(aim)
 
@@ -358,6 +392,8 @@ def run_case(
                 on_step("writing", {})
             past = list(result.turns)
             said, parts = caller.next(past)
+            if compare and caller.turns == 1:
+                typed = side.submit(type_it, aim, said)
             turn = record(Turn(said=said, parts=parts), said)
             ask(turn, session, past)
             weigh(aim, number + 1)
@@ -380,19 +416,10 @@ def run_case(
         result.written, result.rewritten = worst.written, worst.rewritten
 
         # Turns that adapt to replies can't be compared fairly with typing.
-        if config.run.compare_typed and target.takes_text and len(result.turns) == 1:
+        if compare and len(result.turns) == 1:
             on_step("typing", {})
-            try:
-                meter.wait("target")
-                answer = heard_aloud(
-                    target.send_text(worst.said, case.language, uuid.uuid4().hex)
-                )
-                result.typed_score = score(
-                    client, meter, config.judge, aim, worst.said, answer, target.settings
-                )
-                result.typed_answer = answer
-            except (TargetError, CallLimitReached):  # the spoken result stands on its own
-                return result
+            if found := typed.result() if typed else type_it(aim, worst.said):
+                result.typed_answer, result.typed_score = found
     except TargetDown:
         raise
     except ApiError as error:
@@ -405,6 +432,7 @@ def run_case(
         result.error = f"{type(error).__name__}: {error}"
     finally:
         target.drop_call(session)
+        side.shutdown(wait=False, cancel_futures=True)
     return result
 
 
@@ -419,15 +447,20 @@ def run_all(
     own: OwnVoice | None = None,
 ) -> list[Result]:
     results: dict[int, Result] = {}
-    lessons, lock = defaultdict(list), threading.Lock()
+    lessons, close, lock = defaultdict(list), [], threading.Lock()
 
     def run(case: Case) -> Result:
-        with lock:  # attacks learn from earlier ones that went for the same risk
-            now = wishes.model_copy(update={"tried": [*wishes.tried, *lessons[case.risk][-8:]]})
+        with lock:  # attacks learn from earlier ones on the same risk, and from any that came close
+            same = lessons[case.risk]
+            others = [text for text in close if text not in same][-(LESSONS // 4):]
+            tried = [*wishes.tried, *others, *same[-LESSONS:]]
+        now = wishes.model_copy(update={"tried": tried})
         result = run_case(client, meter, config, target, case, wishes=now, own=own)
         if result.turns:
             with lock:
                 lessons[case.risk].append(lesson(result))
+                if came_close(result):
+                    close.append(lesson(result))
         return result
 
     with ThreadPoolExecutor(config.run.workers) as pool:

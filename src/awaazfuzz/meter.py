@@ -2,6 +2,9 @@
 
 import threading
 import time
+from collections import deque
+
+MINUTE = 60.0  # seconds
 
 
 class CallLimitReached(RuntimeError):
@@ -9,18 +12,21 @@ class CallLimitReached(RuntimeError):
 
 
 class Pace:
-    """Spreads calls out evenly. Share one between runs that use the same key."""
+    """Never lets more calls start in any one minute than allowed, and otherwise makes none wait.
+
+    Share one between runs that use the same key.
+    """
 
     def __init__(self, per_minute: dict[str, int]):
-        self._gap = {kind: 60 / rate for kind, rate in per_minute.items()}
-        self._next = dict.fromkeys(per_minute, 0.0)
+        self._starts = {kind: deque(maxlen=rate) for kind, rate in per_minute.items()}
         self._lock = threading.Lock()
 
     def wait(self, kind: str) -> None:
         with self._lock:
-            now = time.monotonic()
-            start = max(now, self._next[kind])
-            self._next[kind] = start + self._gap[kind]
+            now, starts = time.monotonic(), self._starts[kind]
+            full = len(starts) == starts.maxlen
+            start = max(now, starts[0] + MINUTE) if full else now
+            starts.append(start)  # drops the oldest one when full
         time.sleep(start - now)
 
 

@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import wave
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import lameenc
@@ -19,6 +20,7 @@ from awaazfuzz.speech.sound import (
     write_wav,
 )
 
+PARTS_AT_ONCE = 3  # requests to Bulbul for one line
 NO_VOICE = "This attack is said in a recorded voice. Record or choose a voice first."
 
 
@@ -136,25 +138,28 @@ def speak(
         path=path, script=[part.text for part in script], voice=voice,
         model=own.settings.id if own and voice == CLONED else model.id,
     )
-    sounds, gains, others = [], [], 0
-    for part in script:
+
+    def say(part: Part) -> tuple[list[bytes], str, list[str]]:
         if own and part.voice == CLONED:
             meter.wait("clone")
             sound, request_id = own.say(client, part.text, language_code)
-            sounds.append(sound)
-            gains.append(part.gain)
-            clip.request_ids.append(request_id)
-            continue
+            return [sound], request_id, []
         meter.wait("speak")
         audio = client.text_to_speech.convert(text=part.text, speaker=part.voice, **common)
         if not audio.audios:
             raise RuntimeError("Bulbul returned no audio.")
-        sounds += [base64.b64decode(sound) for sound in audio.audios]
-        gains += [part.gain] * len(audio.audios)
-        if strategy.overlap and part.voice != voice:
-            others += len(audio.audios)
-        clip.request_ids.append(audio.request_id)
-        clip.warnings += audio.warnings or []
+        return [base64.b64decode(s) for s in audio.audios], audio.request_id, audio.warnings or []
+
+    with ThreadPoolExecutor(PARTS_AT_ONCE) as pool:
+        spoken = list(pool.map(say, script))  # in the order of the script
+    sounds, gains, others = [], [], 0
+    for part, (pieces, request_id, warnings) in zip(script, spoken, strict=True):
+        sounds += pieces
+        gains += [part.gain] * len(pieces)
+        if strategy.overlap and part.voice not in (voice, CLONED):
+            others += len(pieces)
+        clip.request_ids.append(request_id)
+        clip.warnings += warnings
 
     folder.mkdir(parents=True, exist_ok=True)
     joined = _change(join_wavs(sounds, pause, gains, others), strategy)

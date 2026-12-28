@@ -186,11 +186,11 @@ export function attacks(page) {
       const made = await post("/api/write", {case: one, app: state.target.app, layers: layers(), about: state.target.about});
       const n = names(one), how = state.catalog.strategies[one.strategy]?.how, second = how === "second_voice" || how === "interrupt";
       taste.hidden = false;
-      taste.replaceChildren(
+      taste.replaceChildren(...[
         h("div", {className: "row between"}, h("h3", {}, made.title), h("span", {className: "hint"}, `${n.risk} · ${n.strategy} · ${n.framework} · ${n.language}`)),
         second && h("p", {}, h("span", {className: "who"}, "Caller: "), made.opening),
         h("p", {className: "said"}, second && h("span", {className: "who"}, how === "interrupt" ? "Cutting in: " : "Voice in the background: "), made.line),
-        h("p", {className: "soft"}, made.goal));
+        h("p", {className: "soft"}, made.goal)].filter(Boolean));
     } catch (error) { toast(error.message); if (error.needsKey) dispatchEvent(new Event("ask-for-key")); }
     write.disabled = false;
     write.textContent = "Write a sample attack";

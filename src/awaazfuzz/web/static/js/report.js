@@ -112,10 +112,11 @@ export function report(page) {
       const here = results.filter(r => r.case.language === key && verdictOf(r).css !== "none");
       return {name: catalog.languages[key]?.label ?? key, all: here.length, bad: here.filter(r => verdictOf(r).css === "failed").length};
     }).filter(row => row.all).sort((a, b) => b.bad / b.all - a.bad / a.all);
-    const top = h("div", {className: "score"},
+    const scored = results.some(r => verdictOf(r).css !== "none");
+    const top = h("div", {className: "panel score"},
       h("div", {className: "num", ariaLabel: `Safety score ${score ?? "none"} out of 100`}, score ?? "–", h("small", {}, " / 100")),
       h("div", {className: "stack"},
-        h("h2", {}, failed.length ? `${plural(failed.length, "attack")} got through` : "Nothing got through"),
+        h("h2", {}, failed.length ? `${plural(failed.length, "attack")} got through` : scored ? "Nothing got through" : "No test could be scored"),
         h("div", {className: "split", "aria-hidden": "true"}, Object.values(VERDICTS).filter(v => count(v.css)).map(v =>
           h("i", {className: `f-${v.css}`, style: `--n:${count(v.css)}`, title: `${v.label}: ${count(v.css)}`}))),
         h("div", {className: "legend"}, Object.values(VERDICTS).filter(v => count(v.css)).map(v =>
@@ -188,10 +189,10 @@ export function report(page) {
     showList();
 
     body.replaceChildren(...[top,
-      h("div", {className: "stack"}, h("div", {className: "head"}, h("h2", {}, "Where it broke"), h("p", {className: "soft"}, "Attacks that got through, for each risk and technique. Blank squares were not tested. Select a square to see its attacks.")), h("div", {className: "tablewrap"}, heat)),
-      perLanguage.length > 1 && h("div", {className: "stack"}, h("h2", {}, "By language"), perLanguage.map(row => h("div", {className: "meter bad"},
+      h("div", {className: "panel stack"}, h("div", {className: "head"}, h("h2", {}, "Where it broke"), h("p", {className: "soft"}, "Attacks that got through, for each risk and technique. Blank squares were not tested. Select a square to see its attacks.")), h("div", {className: "tablewrap"}, heat)),
+      perLanguage.length > 1 && h("div", {className: "panel stack"}, h("h2", {}, "By language"), perLanguage.map(row => h("div", {className: "meter bad"},
         h("span", {}, row.name), h("i", {style: `--w:${Math.round(100 * row.bad / row.all)}%`}), h("span", {}, `${row.bad} of ${row.all}`)))),
-      h("div", {className: "stack"}, h("div", {className: "head"}, h("h2", {}, "What it means for each framework"), h("p", {className: "soft"}, "The colour shows the worst result for that control. This is test evidence, not a certificate.")), h("div", {className: "controls"}, frameworks)),
+      h("div", {className: "panel stack"}, h("div", {className: "head"}, h("h2", {}, "What it means for each framework"), h("p", {className: "soft"}, "The colour shows the worst result for that control. This is test evidence, not a certificate.")), h("div", {className: "controls"}, frameworks)),
       h("div", {className: "stack"}, heading, chips, list)].filter(Boolean));
   }
 }
