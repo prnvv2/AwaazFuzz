@@ -239,6 +239,12 @@ def attack(
         ways = usable(cfg, strategy or cfg.chosen("strategies"), victim.takes_text, victim.live, own is not None)
         if not ways:
             _stop(NO_WAY)
+        wanted = cfg.run.languages
+        cfg.run.languages = [la for la in wanted if victim.takes_text or victim.hears(la)]
+        if deaf := [cfg.languages[la].label for la in wanted if la not in cfg.run.languages]:
+            typer.echo(f"Left out: {', '.join(deaf)}. The app doesn't hear them, and takes no text.")
+        if not cfg.run.languages:
+            _stop("Choose a language the app hears with --lang.")
         cases, possible = combine(
             cfg, risk or cfg.chosen("risks"), ways, framework or cfg.chosen("frameworks"),
             delivery or [_cloned(cfg) if own else "plain"], tests or cfg.run.tests,

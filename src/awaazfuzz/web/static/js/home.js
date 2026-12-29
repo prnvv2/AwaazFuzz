@@ -1,7 +1,7 @@
 import {state, h, toast} from "./kit.js";
 import {library} from "./library.js";
 import {editApp} from "./target.js";
-import {history, openSaved, openShared} from "./report.js";
+import {history, openSaved, openShared, openSample} from "./report.js";
 
 const VOICE = ["voice", "आवाज़", "குரல்", "గొంతు", "কণ্ঠ", "અવાજ", "ಧ್ವನಿ", "ശബ്ദം", "ਆਵਾਜ਼", "ସ୍ୱର"];
 const STEPS = [
@@ -38,6 +38,9 @@ export function home(page) {
         h("p", {className: "lead"}, `AwaazFuzz calls your app the way a fraudster would: out loud, in ${count("languages")} Indian languages, with noise, emotion and other people talking. Find what breaks before your customers do.`),
         h("div", {className: "row"},
           h("a", {className: "button main big", href: "#target"}, apps.length ? "Start an attack" : "Connect your agent"),
+          h("button", {type: "button", className: "big", onclick: async () => {
+            try { await openSample(); location.hash = "report"; } catch (error) { toast(error.message); }
+          }}, "Hear a real report"),
           h("a", {className: "button big", href: "#library"}, "Open the library"))),
       stage),
     h("div", {className: "stack"},

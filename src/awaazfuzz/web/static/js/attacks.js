@@ -20,6 +20,11 @@ export function firstWish() {
 // Until an app is connected, everything is on offer.
 const takesText = () => !state.target.app || Boolean(state.target.app.text);
 const live = () => !state.target.app || Boolean(state.target.app.agent);
+// An app without text only gets the languages it hears.
+const hears = key => {
+  const app = state.target.app;
+  return takesText() || !app.voice?.hears || app.voice.hears.includes(key);
+};
 function needsApp() {
   if (state.target.app) return false;
   toast("Connect the app you want to attack first. Your choices here are kept.");
@@ -28,7 +33,7 @@ function needsApp() {
 }
 export const wishBody = wish => ({
   layers: layers(), takes_text: takesText(), live: live(), voice: Boolean(state.voice), risks: [...wish.risks], strategies: [...wish.strategies], frameworks: [...wish.frameworks],
-  languages: [...wish.languages], deliveries: [...wish.deliveries], tests: wish.tests,
+  languages: [...wish.languages].filter(hears), deliveries: [...wish.deliveries], tests: wish.tests,
 });
 
 export function attacks(page) {
@@ -146,7 +151,7 @@ export function attacks(page) {
 
   // --- voices
   const chips = (group, title, items) => h("fieldset", {className: "chips"}, h("legend", {}, title), items.map(([key, name, hint, off]) => {
-    const chip = h("button", {type: "button", className: "chip", title: hint, disabled: Boolean(off), ariaPressed: String(wish[group].has(key)),
+    const chip = h("button", {type: "button", className: "chip", title: hint, disabled: Boolean(off), ariaPressed: String(!off && wish[group].has(key)),
       onclick: () => { flip(wish[group], key, chip); update(); }}, name);
     return chip;
   }));
@@ -198,7 +203,7 @@ export function attacks(page) {
 
   function ready() {
     for (const [group, what] of [["risks", "a risk"], ["strategies", "a technique"], ["languages", "a language"], ["deliveries", "a way of speaking"]]) {
-      if (!wish[group].size) { toast(`Choose at least one: ${what}.`); return false; }
+      if (!wishBody(wish)[group].length) { toast(`Choose at least one: ${what}.`); return false; }
     }
     return true;
   }
@@ -210,7 +215,7 @@ export function attacks(page) {
     count.textContent = wish.tests === 1 ? "1 new attack" : `${wish.tests} new attacks`;
     clearTimeout(wait);
     wait = setTimeout(async () => {
-      if (["risks", "strategies", "languages", "deliveries"].some(group => !wish[group].size)) {
+      if (["risks", "strategies", "languages", "deliveries"].some(group => !wishBody(wish)[group].length)) {
         possible.textContent = "Nothing to run yet"; return;
       }
       try {
@@ -226,7 +231,8 @@ export function attacks(page) {
     bay, ideas, policy.panel,
     h("div", {className: "row"}, write), taste,
     h("div", {className: "panel stack"},
-      chips("languages", "Languages", Object.entries(catalog.languages).map(([key, l]) => [key, l.native, l.label])),
+      chips("languages", "Languages", Object.entries(catalog.languages).map(([key, l]) =>
+        [key, l.native, hears(key) ? l.label : `${state.target.app.name} doesn't hear ${l.label}, and takes no text.`, !hears(key)])),
       sounds, h("div", {className: "row"}, voice.button),
       takesText() && h("label", {className: "check"}, h("input", {type: "checkbox", checked: wish.typed, onchange: event => { wish.typed = event.target.checked; }}),
         "Also type each attack, to see what only breaks by voice"),

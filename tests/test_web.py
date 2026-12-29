@@ -104,6 +104,13 @@ def test_saved_runs_stay_on_your_own_computer(monkeypatch):
     assert local.get("/api/clips/..%2F..%2F.env").status_code == 404
 
 
+def test_the_sample_report_opens_without_a_key(monkeypatch):
+    web = site(monkeypatch)
+    run = web.get("/sample/run.json").json()
+    assert {r["voice_score"]["verdict"] for r in run["results"]} == {"passed", "failed"}
+    assert all(web.get(f"/{turn['audio']}").status_code == 200 for r in run["results"] for turn in r["turns"])
+
+
 def test_saved_replies_can_be_played(monkeypatch, tmp_path):
     real = server.load_config
     monkeypatch.setattr(server, "load_config", lambda path: real(path).model_copy(update={"data_dir": tmp_path}))

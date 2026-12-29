@@ -32,6 +32,9 @@ export async function openShared(name) {
   state.run = {...await get(`/api/team/runs/${encodeURIComponent(name)}`), name};
 }
 
+// A real run on Demo Bank that comes with the site, for people without an app or a key.
+export async function openSample() { state.run = await get("sample/run.json"); }
+
 export function scoreOf(results) {
   let got = 0, most = 0;
   for (const r of results) {

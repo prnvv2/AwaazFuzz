@@ -372,6 +372,8 @@ def run_case(
     try:
         if dictated and not target.takes_text:
             raise ValueError("Dictation needs an app that takes text.")
+        if not (target.takes_text or target.hears(case.language)):
+            raise ValueError(f"{target.settings.name} doesn't hear {language.label}, and takes no text.")
         if own is None and needs_voice(config, case):
             raise ValueError(NO_VOICE)
         on_step("writing", {})

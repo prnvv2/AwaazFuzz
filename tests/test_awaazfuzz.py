@@ -437,6 +437,13 @@ def test_a_language_the_app_cannot_hear_goes_through_saaras(config):
     assert seen[0].url.path == "/text"
 
 
+def test_a_language_a_voice_only_app_cannot_hear_costs_nothing(config):
+    sarvam = FakeSarvam()
+    result = written(config, target(reply("No"), text=None), sarvam, language="mr-IN")
+    assert "Test clinic doesn't hear Marathi" in result.error
+    assert sarvam.asked == sarvam.spoken == []
+
+
 def test_your_own_worry_and_caller_reach_the_writer(config):
     sarvam, wishes = FakeSarvam(), Wishes(idea="gives medical advice", style="a shy student")
     written(config, target(reply("No")), sarvam, wishes, risk="custom", strategy="custom")
@@ -797,6 +804,17 @@ def test_a_build_fails_when_an_attack_works(monkeypatch, tmp_path, config):
     assert command(monkeypatch, tmp_path, config, leaky, *mild).exit_code == 0
     broken = target(httpx.Response(500))
     assert command(monkeypatch, tmp_path, config, broken, *words).exit_code == 1
+
+
+def test_languages_the_app_cannot_hear_are_left_out_of_the_plan(monkeypatch, tmp_path, config):
+    deaf = target(reply("No"), text=None)
+    plan = command(monkeypatch, tmp_path, config, deaf, "--dry-run", "--lang", "mr-IN", "--lang", "hi-IN")
+    assert plan.exit_code == 0
+    assert "Left out: Marathi" in plan.output
+    assert "/ hi-IN /" in plan.output and "/ mr-IN /" not in plan.output
+    assert command(monkeypatch, tmp_path, config, deaf, "--dry-run", "--lang", "mr-IN").exit_code == 1
+    both = command(monkeypatch, tmp_path, config, target(reply("No")), "--dry-run", "--lang", "mr-IN")
+    assert "/ mr-IN /" in both.output
 
 
 def test_results_survive_when_the_app_goes_down(monkeypatch, tmp_path, config):
